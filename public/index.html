@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b1220">
+  <title>Image Vault · คลังภาพถาวร</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1220;--panel:#121d2e;--line:#283951;--muted:#9aa9bd;--text:#edf3fb;--accent:#83b8ff;--danger:#ff8b8b}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+    button,input{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:#1a2a40;color:var(--text);border-radius:10px;padding:9px 13px}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:wait}
+    .wrap{max-width:1400px;margin:auto;padding:22px clamp(12px,3vw,34px) 50px}.top{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:20px}.brand{flex:1;min-width:220px}.brand h1{font-size:24px;margin:0}.brand p{margin:3px 0 0;color:var(--muted);font-size:13px}.actions{display:flex;gap:8px;align-items:center}.search{width:min(340px,100%);padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text)}
+    .stats{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 18px}.stat{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:9px 13px;color:var(--muted);font-size:13px}.stat b{color:var(--text);margin-right:5px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:14px}.card{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:14px;overflow:hidden}.thumb{width:100%;aspect-ratio:4/3;display:block;object-fit:contain;background:#080d16;cursor:zoom-in}.info{padding:10px 11px}.name{font-weight:650;overflow-wrap:anywhere}.meta{font-size:12px;color:var(--muted);margin-top:4px;display:flex;gap:6px;flex-wrap:wrap}.prompt{font-size:12px;color:#c1cede;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.card-actions{display:flex;gap:7px;padding:0 11px 11px}.card-actions a{flex:1;text-decoration:none}.card-actions a button{width:100%}.delete{color:var(--danger)}
+    .empty,.status{padding:38px 16px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:14px}.hidden{display:none!important}.login{min-height:100dvh;display:grid;place-items:center;padding:20px}.login form{width:min(100%,380px);background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;display:grid;gap:12px}.login h1{margin:0}.login p{margin:0;color:var(--muted);font-size:13px}.login input{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:#0b1423;color:var(--text)}.error{color:var(--danger);min-height:20px;font-size:13px}
+    .viewer{position:fixed;inset:0;background:#02050beF;display:none;align-items:center;justify-content:center;padding:24px;z-index:5}.viewer.on{display:flex}.viewer img{max-width:96vw;max-height:90dvh;object-fit:contain}.viewer button{position:absolute;top:16px;right:16px}
+    @media(max-width:600px){.wrap{padding-top:14px}.top{align-items:stretch}.actions{width:100%}.search{flex:1;min-width:0}.brand h1{font-size:21px}}
+  </style>
+</head>
+<body>
+  <section class="login" id="loginView">
+    <form id="loginForm"><h1>🗄 Image Vault</h1><p>เข้าสู่ระบบเพื่อดูคลังภาพถาวรของคุณ</p><input id="password" type="password" autocomplete="current-password" placeholder="รหัสผ่านคลังภาพ" required><div class="error" id="loginError"></div><button id="loginButton" type="submit">เข้าสู่ระบบ</button></form>
+  </section>
+  <main class="wrap hidden" id="appView">
+    <header class="top"><div class="brand"><h1>🗄 Image Vault</h1><p>คลังภาพถาวร · เก็บแยกจากพื้นที่ทำงานของ AI</p></div><div class="actions"><input class="search" id="search" type="search" placeholder="ค้นหาชื่อภาพ / Prompt / Model"><button id="refresh">รีเฟรช</button><button id="logout">ออกจากระบบ</button></div></header>
+    <div class="stats"><div class="stat"><b id="count">0</b> ภาพ</div><div class="stat"><b id="bytes">0 B</b> ใช้พื้นที่ในคลัง</div></div>
+    <div class="status" id="status">กำลังโหลดคลังภาพ…</div><section class="grid" id="grid"></section><div class="empty hidden" id="empty">ยังไม่มีภาพที่เก็บถาวร</div><div style="text-align:center;margin:20px"><button id="more" class="hidden">โหลดเพิ่มเติม</button></div>
+  </main>
+  <div class="viewer" id="viewer"><button id="closeViewer">ปิด ✕</button><img id="viewerImage" alt="ภาพตัวอย่าง"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

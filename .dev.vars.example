@@ -1,0 +1,4 @@
+# Set with: npx wrangler secret put <NAME>
+VAULT_SERVICE_TOKEN=replace-with-a-long-random-service-token
+VAULT_VIEW_PASSWORD=choose-a-separate-strong-gallery-password
+VAULT_SESSION_SECRET=replace-with-another-long-random-secret

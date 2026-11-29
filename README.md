@@ -1,1 +1,69 @@
-# image-save
+# Image Vault
+
+Private image archive for the AI-CODE-CHAT Studio. GitHub stores this application's source code; image bytes are stored in a private Cloudflare R2 bucket.
+
+## Architecture
+
+- `public/` is the private gallery UI served by this Worker.
+- `src/index.js` exposes a browser session-protected gallery API and a separate service-token-protected API used by the AI application.
+- `IMAGE_BUCKET` is a private R2 binding. Do not enable public bucket access.
+- The AI application keeps recent images in its existing fast local Studio storage, then moves older image outputs to R2. The Worker verifies the uploaded object before acknowledging it. The AI application removes its local copy only after it has persisted the archive state.
+- Archived images can still be previewed, downloaded, and loaded back into Studio as references through the AI application's authenticated media endpoint.
+
+## Deploy
+
+1. Create a Cloudflare account and enable R2 Object Storage.
+2. From this repository, install Wrangler and authenticate:
+
+   ```bash
+   npm install --save-dev wrangler
+   npx wrangler login
+   ```
+
+3. Create the bucket (the name must match `bucket_name` in `wrangler.toml`):
+
+   ```bash
+   npx wrangler r2 bucket create image-save
+   ```
+
+4. Generate three independent secrets and store them in the Worker. Use a long random `VAULT_SERVICE_TOKEN`; set `VAULT_VIEW_PASSWORD` to the private password you intend to use for the gallery; set `VAULT_SESSION_SECRET` to another long random value.
+
+   ```bash
+   npx wrangler secret put VAULT_SERVICE_TOKEN
+   npx wrangler secret put VAULT_VIEW_PASSWORD
+   npx wrangler secret put VAULT_SESSION_SECRET
+   ```
+
+5. Deploy:
+
+   ```bash
+   npx wrangler deploy
+   ```
+
+6. Open the deployed `https://image-save.<your-subdomain>.workers.dev` URL and sign in with `VAULT_VIEW_PASSWORD`.
+
+## Connect AI-CODE-CHAT
+
+Set these environment variables in the AI application's server environment:
+
+```env
+IMAGE_VAULT_URL=https://image-save.<your-subdomain>.workers.dev
+IMAGE_VAULT_TOKEN=<same value as VAULT_SERVICE_TOKEN>
+IMAGE_VAULT_PUBLIC_URL=https://image-save.<your-subdomain>.workers.dev
+IMAGE_ARCHIVE_AFTER_DAYS=7
+IMAGE_ARCHIVE_INTERVAL_MINUTES=60
+```
+
+The service token is server-only. Never put it in browser JavaScript, a public repository, or a `VITE_`/`NEXT_PUBLIC_` variable. Do not commit `.dev.vars` or production secrets.
+
+The gallery is password-protected and the R2 bucket remains private. Do not turn on the public `r2.dev` endpoint for this deployment.
+
+## Local development
+
+Copy `.dev.vars.example` to `.dev.vars`, fill in secrets, create a local R2 bucket with Wrangler, and run:
+
+```bash
+npx wrangler dev
+```
+
+The local R2 bucket is separate from production. Never test destructive delete operations against the production bucket.
