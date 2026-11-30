@@ -102,8 +102,8 @@
       let response;
       if(navigator.onLine)try{response=await fetch('/api/login',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({password})});}catch(e){if(!(e instanceof TypeError))throw e;}
       if(g!==state.epoch)return;
-      if(response){const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'เข้าสู่ระบบไม่สำเร็จ');try{await local.unlock(password,true);}catch(e){$('offlineLoginNote').textContent=e.message;}if(g!==state.epoch)return;await enter(false);if(!local.ready())toast('ออนไลน์ได้ แต่คลังออฟไลน์ยังล็อกอยู่');}
-      else{await local.unlock(password,false);if(g!==state.epoch)return;await enter(true);}
+      if(response){const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'เข้าสู่ระบบไม่สำเร็จ');try{await local.unlock(password,true);}catch(e){$('offlineLoginNote').textContent=e.message;}if(g!==state.epoch)return;if(standalone()&&document.hidden){local.lock();return;}await enter(false);if(!local.ready())toast('ออนไลน์ได้ แต่คลังออฟไลน์ยังล็อกอยู่');}
+      else{await local.unlock(password,false);if(g!==state.epoch)return;if(standalone()&&document.hidden){local.lock();return;}await enter(true);}
     }catch(e){if(g===state.epoch)message('loginError',e.message);}
     finally{$('password').value='';$('loginButton').disabled=false;}
   };
@@ -196,7 +196,7 @@
   window.addEventListener('appinstalled',()=>{installEvent=null;hidden('installApp',true);});
   if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
   $('files').addEventListener('click',()=>{pickerUntil=Date.now()+120000;});
-  for(const type of ['change','cancel'])$('files').addEventListener(type,()=>{pickerUntil=0;});
+  for(const type of ['change','cancel'])$('files').addEventListener(type,()=>{pickerUntil=Date.now()+1500;});
   document.addEventListener('visibilitychange',()=>{
     if(!standalone())return;
     if(document.hidden){hiddenAt=Date.now();if(state.signedIn&&Date.now()>pickerUntil)lockApp();}
@@ -204,8 +204,19 @@
     if(!document.hidden)hiddenAt=0;
   });
   window.addEventListener('pagehide',()=>{if(state.signedIn)lockApp();});
-  window.addEventListener('offline',async()=>{if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;closeDialog('viewer');await readLocal().catch(()=>{});drawAlbums();await load(true);});
+  window.addEventListener('offline',async()=>{if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;document.querySelectorAll('dialog[open]').forEach(d=>d.close());await readLocal().catch(()=>{});drawAlbums();await load(true);});
   window.addEventListener('online',()=>{if(state.signedIn){networkUI();if(!state.offlineOnly)$('refresh').click();}});
+  let polling=false;
+  setInterval(async()=>{
+    if(polling||!state.signedIn||state.offlineOnly||localView()||state.album||!navigator.onLine||document.hidden||state.loading||state.uploading||state.syncing||document.querySelector('dialog[open]'))return;
+    const g=state.generation,e=state.epoch;polling=true;
+    try{
+      const data=await api('/api/images?limit=60');
+      if(g!==state.generation||e!==state.epoch||state.album||!state.signedIn)return;
+      const known=new Set(state.items.map(x=>x.id)),fresh=(data.items||[]).filter(x=>!known.has(x.id));
+      if(fresh.length){const empty=!state.items.length;state.items=[...fresh,...state.items];if(empty)state.cursor=data.cursor||null;draw();toast('มีไฟล์ใหม่ '+fresh.length+' ไฟล์');}
+    }catch{}finally{polling=false;}
+  },60000);
   // Never restore the UI from a server cookie: every new launch asks for the password.
   if(!navigator.onLine)$('offlineLoginNote').textContent='ออฟไลน์ · ใช้รหัสเดิมเพื่อปลดล็อกไฟล์ในเครื่อง';
 
