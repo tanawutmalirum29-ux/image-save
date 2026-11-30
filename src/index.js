@@ -164,14 +164,14 @@ function validImageSignature(mime, b) {
 }
 async function storeImage(request, env, userId, id, browserMeta = null) {
     const mime = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (!(browserMeta ? MEDIA_TYPES : IMAGE_TYPES).has(mime)) return json({ error: 'รองรับ PNG, JPEG, WebP, MP4, WebM และ MOV สำหรับเว็บ (API เดิมรองรับภาพเท่านั้น)' }, 415);
+    if (!MEDIA_TYPES.has(mime)) return json({ error: 'รองรับ PNG, JPEG, WebP, MP4, WebM และ MOV' }, 415);
     const maxBytes=VIDEO_TYPES.has(mime)?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES;
     const contentLength = Number(request.headers.get('content-length') || 0);
     if (contentLength > maxBytes) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
     const bytes = await request.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > maxBytes) return json({ error: 'Invalid image size' }, 413);
     let meta = browserMeta || {};
-    if (browserMeta && !validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดสื่อ' }, 415);
+    if (!validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดสื่อ' }, 415);
     if (!browserMeta) { try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta') || ''))); } catch { /* optional metadata */ } }
     const metadata = {
       mime,
@@ -186,8 +186,12 @@ async function storeImage(request, env, userId, id, browserMeta = null) {
     const key = objectKey(userId, id, mime, metadata.createdAt);
     if (!key) return json({ error: 'Unsupported image type' }, 415);
     const indexBody=JSON.stringify({key,mime,sizeBytes:bytes.byteLength});
-    // Reserve the complete image/video and index before writing either.
-    await env.checkQuota(bytes.byteLength+utf8.encode(indexBody).byteLength);
+    // Preserve ID uniqueness and reserve only growth for idempotent replacements.
+    const existingKey = await getObjectKey(env.IMAGE_BUCKET, userId, id);
+    if (existingKey && existingKey !== key) return json({error:'Media ID already exists with different metadata'},409);
+    const previous = await env.IMAGE_BUCKET.head(key);
+    const previousIndex = await env.IMAGE_BUCKET.head(indexKey(userId,id));
+    await env.checkQuota(Math.max(0,bytes.byteLength-(previous?.size||0))+Math.max(0,utf8.encode(indexBody).byteLength-(previousIndex?.size||0)));
     const sha256 = await crypto.subtle.digest('SHA-256', bytes);
     await env.IMAGE_BUCKET.put(key, bytes, {
       sha256, // Ask R2 to verify the received object against the upload checksum.
@@ -278,13 +282,18 @@ async function handleAlbums(request,env,url,owner) {
 async function handleInternal(request, env, url) {
   if (!serviceAuthorized(request, env)) return json({ error: 'Unauthorized' }, 401);
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
+  if (url.pathname === '/internal/v1/storage' && request.method === 'GET') {
+    const usedBytes=await env.storageUsage();
+    return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
+  }
   const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
   if (!match) return json({ error: 'Not found' }, 404);
   const [, userId, id] = match;
+  if (id && !ID_RE.test(id)) return json({error:'Invalid ID'},400);
   const isList = !id;
   if (isList && request.method === 'GET') {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
-    return json(await listObjects(env.IMAGE_BUCKET, userId, url.searchParams.get('cursor') || '', limit, true));
+    return json(await listObjects(env.IMAGE_BUCKET, userId, url.searchParams.get('cursor') || '', limit, url.searchParams.get('media') !== 'all'));
   }
   if (!isList && request.method === 'PUT') {
     return storeImage(request, env, userId, id);
@@ -394,10 +403,11 @@ export class VaultQuota {
       delete:(...args)=>raw.delete(...args),
       put:async(key,value,options)=>{
         const size=typeof value==='string'?utf8.encode(value).byteLength:value.byteLength;
-        // Conservatively count a replacement in full until the next actual bucket scan.
-        await checkQuota(size);
+        const old=await raw.head(key);
+        const delta=size-(old?.size||0);
+        await checkQuota(Math.max(0,delta));
         const result=await raw.put(key,value,options);
-        used+=size;return result;
+        used+=delta;return result;
       }
     };
     const env={...this.env,IMAGE_BUCKET:bucket,checkQuota,storageUsage};
@@ -413,7 +423,7 @@ export class VaultQuota {
   }
 }
 function isQuotaRoute(request,url) {
-  if(url.pathname==='/api/storage'&&request.method==='GET')return true;
+  if((url.pathname==='/api/storage'||url.pathname==='/internal/v1/storage')&&request.method==='GET')return true;
   if(['GET','HEAD'].includes(request.method))return false;
   if(url.pathname==='/api/login'||url.pathname==='/api/logout')return false;
   return url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/');
