@@ -22,11 +22,33 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: Install Android SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK_DIR"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" 'platforms;android-35' 'build-tools;35.0.0'
+          test -f "$SDK_DIR/platforms/android-35/android.jar"
+          test -x "$SDK_DIR/build-tools/35.0.0/apksigner"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$SDK_DIR" "$SDK_DIR" >> "$GITHUB_ENV"
+      - name: Verify toolchain
+        run: |
+          java -version
+          gradle --version
+      - name: Verify web regression tests
+        run: node --test test/*.test.js
       - name: Build debug APK
         if: "!startsWith(github.ref, 'refs/tags/android-v')"
-        run: gradle -p android assembleDebug lintDebug
+        run: gradle --no-daemon -p android assembleDebug lintDebug
       - name: Prepare private release signing
         if: startsWith(github.ref, 'refs/tags/android-v')
         env:
@@ -50,7 +72,7 @@ jobs:
           set -euo pipefail
           VERSION=$(sed -n 's/^VERSION_NAME=//p' android/version.properties)
           test "$GITHUB_REF_NAME" = "android-v$VERSION"
-          gradle -p android assembleRelease lintRelease
+          gradle --no-daemon -p android assembleRelease lintRelease
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
       - name: Collect APK
         run: |
