@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111317">
 <title>Image Vault · คลังภาพส่วนตัว</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
 <link rel="stylesheet" href="/style.css">
+<script src="/offline.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -31,19 +34,19 @@
 <input id="password" type="password" required autocomplete="current-password" placeholder="กรอกรหัสผ่าน">
 <div id="loginError" class="error hidden" role="alert"></div>
 <button id="loginButton" type="submit" class="primary">เข้าสู่ระบบ</button>
-<div class="private-note"><svg><use href="#i-lock"/></svg> คลังภาพส่วนตัว · ต้องเข้าสู่ระบบ</div>
+<p id="offlineLoginNote" class="muted">ต้องเข้าสู่ระบบออนไลน์ครั้งแรกก่อนใช้ออฟไลน์</p><button id="clearLocal" type="button" class="text-button">ล้างคลังออฟไลน์ในเครื่อง</button><div class="private-note"><svg><use href="#i-lock"/></svg> คลังภาพส่วนตัว · ต้องเข้าสู่ระบบ</div>
 </form>
 </section>
 <div id="appView" class="hidden">
 <header class="top"><div class="top-inner">
 <div class="brand"><span class="brandmark small"><svg><use href="#i-vault"/></svg></span><span>Image Vault<small>PRIVATE LIBRARY</small></span></div>
 <div class="top-actions"><button id="toggleUpload" class="primary"><svg><use href="#i-plus"/></svg><span>อัปโหลด</span></button>
-<details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ออกจากระบบ</button></div></details></div>
+<details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="installApp" class="hidden">ติดตั้งแอป</button><button id="syncLocal">เก็บรายการที่โหลดไว้ดูออฟไลน์</button><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ล็อกแอป</button></div></details></div>
 </div></header>
 <main class="wrap">
 <div class="heading"><div><div class="eyebrow">YOUR COLLECTION</div><h1 id="collectionTitle">ภาพทั้งหมด</h1><div class="stats"><span id="count">0</span> ภาพที่โหลดแล้ว <span aria-hidden="true">·</span> <span id="bytes">0 B</span></div></div>
 <details class="menu hidden" id="albumMenu"><summary class="icon-button" aria-label="จัดการอัลบั้ม"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="renameAlbum">เปลี่ยนชื่ออัลบั้ม</button><button id="deleteAlbum" class="danger">ลบอัลบั้ม</button></div></details></div>
-<div id="storageBox" class="storage-box"><div class="storage-line"><span>พื้นที่คลัง</span><span id="storageLabel">กำลังตรวจสอบ…</span></div><progress id="storageProgress" max="9990000000" value="0"></progress><div id="storageNote" class="muted">กันพื้นที่ไว้ 10 MB</div></div>
+<div id="offlineBanner" class="offline-banner hidden"><span id="offlineText"></span><button id="reconnect" class="hidden">เชื่อมต่อ</button></div><div id="storageBox" class="storage-box"><div class="storage-line"><span>พื้นที่คลัง</span><span id="storageLabel">กำลังตรวจสอบ…</span></div><progress id="storageProgress" max="9990000000" value="0"></progress><div id="storageNote" class="muted">กันพื้นที่ไว้ 10 MB</div></div>
 <div class="filterbar"><nav class="albums" id="albums" aria-label="อัลบั้ม"></nav><button id="quickAlbum" class="icon-button subtle" aria-label="สร้างอัลบั้ม" title="สร้างอัลบั้ม"><svg><use href="#i-plus"/></svg></button><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="ค้นหาภาพ" aria-label="ค้นหาภาพที่โหลดแล้ว"></label></div>
 <div id="status" class="status" role="status">กำลังโหลดคลังภาพ…</div>
 <section id="grid" class="grid" aria-label="ภาพในคลัง"></section>
@@ -70,7 +73,7 @@
 <dialog id="viewer" class="viewer" aria-labelledby="viewerName"><div class="viewer-shell">
 <header class="viewer-top"><div class="viewer-heading"><h2 id="viewerName"></h2><span id="viewerMeta" class="muted"></span></div><button class="icon-button" id="closeViewer" aria-label="ปิดภาพ"><svg><use href="#i-close"/></svg></button></header>
 <div class="image-stage"><button id="prevImage" class="icon-button nav-prev" aria-label="ภาพก่อนหน้า"><svg><use href="#i-prev"/></svg></button><img id="viewerImage" alt=""><video id="viewerVideo" class="hidden" controls playsinline preload="metadata"></video><button id="nextImage" class="icon-button nav-next" aria-label="ภาพถัดไป"><svg><use href="#i-next"/></svg></button></div>
-<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg>ดาวน์โหลด</a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
+<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg>ดาวน์โหลด</a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="saveLocal">เก็บไว้ดูออฟไลน์</button><button id="removeLocal" class="hidden">ลบสำเนาในเครื่อง</button><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
 </div></dialog>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"><span id="toastText"></span><button id="toastClose" class="icon-button" aria-label="ปิดข้อความ"><svg><use href="#i-close"/></svg></button></div>
 </body></html>

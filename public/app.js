@@ -1,7 +1,16 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const state={items:[],albums:[],album:'',cursor:null,query:'',generation:0,epoch:0,loading:false,uploading:false,signedIn:false,view:'',member:'',files:[],action:null,storage:null};
+  const state={items:[],albums:[],album:'',cursor:null,query:'',generation:0,epoch:0,loading:false,uploading:false,signedIn:false,view:'',member:'',files:[],action:null,storage:null,offlineOnly:false,localItems:[],urls:new Map(),viewURL:'',syncing:false};
+  const local=window.VaultOffline, localAlbum='@offline';
+  let observer,installEvent,pickerUntil=0,hiddenAt=0;
+  const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+  const localView=()=>state.offlineOnly||state.album===localAlbum;
+  function revokeThumbs(){observer?.disconnect();for(const url of state.urls.values())URL.revokeObjectURL(url);state.urls.clear();}
+  function revokeView(){if(state.viewURL)URL.revokeObjectURL(state.viewURL);state.viewURL='';}
+  async function readLocal(){state.localItems=local.ready()?await local.list():[];}
+  function networkUI(){const offline=state.offlineOnly||!navigator.onLine;hidden('offlineBanner',!offline&&!localView());$('offlineText').textContent=offline?'ออฟไลน์ · ดูไฟล์ที่บันทึกในเครื่อง':'คลังในเครื่อง · เข้ารหัสด้วยรหัสผ่าน';hidden('reconnect',!state.offlineOnly||!navigator.onLine);for(const id of ['toggleUpload','quickAlbum','newAlbum'])hidden(id,offline);hidden('storageBox',offline||localView());hidden('syncLocal',offline||localView()||!local.ready());hidden('albumMenu',offline||localView()||!state.album);}
+  function mountThumbs(){if(!localView())return;const g=state.generation,e=state.epoch;observer=new IntersectionObserver(entries=>{for(const row of entries){const img=row.target,id=img.dataset.localThumb;if(!row.isIntersecting){const old=state.urls.get(id);if(old){img.removeAttribute('src');URL.revokeObjectURL(old);state.urls.delete(id);}continue;}if(state.urls.has(id)||img.dataset.pending)continue;img.dataset.pending='1';local.blob(id,img.dataset.mime).then(b=>{if(g!==state.generation||e!==state.epoch||!img.isConnected||!localView())return;const u=URL.createObjectURL(b);state.urls.set(id,u);img.src=u;}).catch(()=>{}).finally(()=>delete img.dataset.pending);}}, {rootMargin:'100px'});document.querySelectorAll('[data-local-thumb]').forEach(x=>observer.observe(x));}
   const imgURL=id=>'/api/images/'+encodeURIComponent(id);
   const albumURL=id=>'/api/albums/'+encodeURIComponent(id);
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -32,14 +41,15 @@
   }
   document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if($(b.dataset.close).dataset.busy!=='1')closeDialog(b.dataset.close);});
   function resetSession(){
-    state.signedIn=false;state.epoch++;state.generation++;state.loading=false;state.items=[];state.albums=[];state.album='';state.cursor=null;state.view='';state.member='';state.query='';state.files=[];state.action=null;state.storage=null;clearVideo();
+    local.lock();revokeThumbs();revokeView();state.offlineOnly=false;state.localItems=[];state.signedIn=false;state.epoch++;state.generation++;state.loading=false;state.items=[];state.albums=[];state.album='';state.cursor=null;state.view='';state.member='';state.query='';state.files=[];state.action=null;state.storage=null;clearVideo();
     document.querySelectorAll('dialog[open]').forEach(d=>d.close());closeMenus();$('viewerImage').removeAttribute('src');$('viewerDownload').removeAttribute('href');$('viewerName').textContent='';$('viewerMeta').textContent='';$('viewerDetails').textContent='';
     for(const id of ['grid','albums','uploadAlbum','memberAlbum'])$(id).replaceChildren();
     $('search').value='';$('files').value='';$('actionInput').value='';$('actionText').textContent='';$('actionTitle').textContent='';$('fileSummary').textContent='ยังไม่ได้เลือกไฟล์';message('uploadStatus');message('actionError');message('memberError');hidden('toast',true);hidden('appView',true);hidden('loginView',false);
   }
   async function api(path,options={}){
     const epoch=state.epoch;
-    const response=await fetch(path,{credentials:'same-origin',...options,headers:{...(typeof options.body==='string'?{'content-type':'application/json'}:{}),...(options.headers||{})}});
+    if(state.offlineOnly)throw Error('ต้องเข้าสู่ระบบออนไลน์ก่อน');
+    const response=await fetch(path,{cache:'no-store',credentials:'same-origin',...options,headers:{...(typeof options.body==='string'?{'content-type':'application/json'}:{}),...(options.headers||{})}});
     const data=await response.json().catch(()=>({}));
     if(epoch!==state.epoch)throw Error('เซสชันเปลี่ยนแล้ว');
     if(response.status===401){resetSession();throw Error(data.error||'กรุณาเข้าสู่ระบบ');}
@@ -53,27 +63,28 @@
   }
   function drawAlbums(){
     $('albums').replaceChildren();
-    for(const a of [{id:'',name:'ภาพทั้งหมด'},...state.albums]){
+    for(const a of state.offlineOnly?[{id:localAlbum,name:'ในเครื่อง'}]:[{id:'',name:'ภาพทั้งหมด'},...state.albums,{id:localAlbum,name:'ในเครื่อง'}]){
       const b=document.createElement('button');b.type='button';b.textContent=a.name;b.setAttribute('aria-pressed',String(a.id===state.album));
       b.onclick=()=>{if(state.album===a.id)return;state.album=a.id;drawAlbums();load(true);};$('albums').append(b);
     }
-    $('collectionTitle').textContent=state.albums.find(a=>a.id===state.album)?.name||'ภาพทั้งหมด';hidden('albumMenu',!state.album);
+    $('collectionTitle').textContent=localView()?'ไฟล์ในเครื่อง':state.albums.find(a=>a.id===state.album)?.name||'ภาพทั้งหมด';networkUI();
   }
   async function loadAlbums(){
     const epoch=state.epoch;let cursor=null,items=[];
     do{const data=await api('/api/albums'+(cursor?'?cursor='+encodeURIComponent(cursor):''));items.push(...(data.items||[]));cursor=data.cursor;}while(cursor);
     if(!state.signedIn||epoch!==state.epoch)return;
-    state.albums=items.sort((a,b)=>a.name.localeCompare(b.name,'th'));if(state.album&&!items.some(a=>a.id===state.album))state.album='';drawAlbums();
+    state.albums=items.sort((a,b)=>a.name.localeCompare(b.name,'th'));if(state.album&&state.album!==localAlbum&&!items.some(a=>a.id===state.album))state.album='';drawAlbums();
   }
   const shown=()=>state.items.filter(x=>[x.name,x.prompt,x.model,x.provider].join(' ').toLowerCase().includes(state.query.toLowerCase()));
   function draw(){
-    const items=shown();$('count').textContent=state.items.length.toLocaleString('th-TH');$('bytes').textContent=fmtBytes(state.items.reduce((n,x)=>n+(Number(x.sizeBytes)||0),0));
-    $('grid').innerHTML=items.map(x=>video(x)?'<button type="button" class="photo video" data-view="'+esc(x.id)+'" aria-label="เล่น '+esc(x.name)+'"><span class="video-tile"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span class="photo-name">'+esc(x.name)+'</span><span class="video-label">วิดีโอ</span></button>':'<button type="button" class="photo" data-view="'+esc(x.id)+'" aria-label="เปิด '+esc(x.name)+'"><img loading="lazy" decoding="async" src="'+imgURL(x.id)+'/file" alt="'+esc(x.name)+'"><span class="photo-name">'+esc(x.name)+'</span></button>').join('');
-    hidden('empty',state.loading||items.length>0);$('emptyTitle').textContent=state.query?'ไม่พบภาพที่ค้นหา':'ยังไม่มีภาพ';$('emptyText').textContent=state.cursor?'ลองโหลดภาพเพิ่มเติม':state.query?'ลองเปลี่ยนคำค้นหา':'เพิ่มภาพเข้าในคลังของคุณ';hidden('emptyUpload',!!state.query||!!state.cursor);
+    revokeThumbs();const items=shown();$('count').textContent=state.items.length.toLocaleString('th-TH');$('bytes').textContent=fmtBytes(state.items.reduce((n,x)=>n+(Number(x.sizeBytes)||0),0));
+    $('grid').innerHTML=items.map(x=>video(x)?'<button type="button" class="photo video" data-view="'+esc(x.id)+'" aria-label="เล่น '+esc(x.name)+'"><span class="video-tile"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span class="photo-name">'+esc(x.name)+'</span><span class="video-label">วิดีโอ</span></button>':'<button type="button" class="photo" data-view="'+esc(x.id)+'" aria-label="เปิด '+esc(x.name)+'"><img loading="lazy" decoding="async" '+(localView()?'data-local-thumb="'+esc(x.id)+'" data-mime="'+esc(x.mime)+'"':'src="'+imgURL(x.id)+'/file"')+' alt="'+esc(x.name)+'"><span class="photo-name">'+esc(x.name)+'</span></button>').join('');
+    hidden('empty',state.loading||items.length>0);$('emptyTitle').textContent=state.query?'ไม่พบภาพที่ค้นหา':'ยังไม่มีภาพ';$('emptyText').textContent=state.cursor?'ลองโหลดภาพเพิ่มเติม':state.query?'ลองเปลี่ยนคำค้นหา':'เพิ่มภาพเข้าในคลังของคุณ';hidden('emptyUpload',!!state.query||!!state.cursor||localView()||!navigator.onLine);mountThumbs();
     hidden('more',!state.cursor);$('more').disabled=state.loading;
   }
   async function load(reset=false){
     if(!state.signedIn||(state.loading&&!reset))return;
+    if(localView()){state.generation++;state.loading=false;state.cursor=null;state.items=[...state.localItems];message('status');draw();return;}
     if(reset){state.generation++;state.items=[];state.cursor=null;}
     const gen=state.generation,album=state.album;state.loading=true;draw();message('status','กำลังโหลดภาพ…');
     try{
@@ -84,10 +95,22 @@
     }catch(e){if(gen===state.generation)message('status',e.message);}
     finally{if(gen===state.generation){state.loading=false;draw();}}
   }
-  async function enter(){state.signedIn=true;hidden('loginView',true);hidden('appView',false);try{await loadAlbums();await load(true);await loadStorage();}catch(e){if(state.signedIn)message('status',e.message);}}
-  $('loginForm').onsubmit=async e=>{e.preventDefault();$('loginButton').disabled=true;message('loginError');try{await api('/api/login',{method:'POST',body:JSON.stringify({password:$('password').value})});$('password').value='';await enter();}catch(e){message('loginError',e.message);}finally{$('loginButton').disabled=false;}};
-  $('logout').onclick=async()=>{closeMenus();if(state.uploading)return;try{await api('/api/logout',{method:'POST'});resetSession();}catch(e){if(state.signedIn)toast(e.message);}};
-  $('refresh').onclick=async()=>{closeMenus();try{await loadAlbums();await load(true);await loadStorage();}catch(e){if(state.signedIn)toast(e.message);}};
+  async function enter(offline=false){state.signedIn=true;state.offlineOnly=offline;if(offline)state.album=localAlbum;hidden('loginView',true);hidden('appView',false);try{await readLocal();if(!offline)await loadAlbums();else drawAlbums();await load(true);if(!offline)await loadStorage();}catch(e){if(state.signedIn)message('status',e.message);}}
+  $('loginForm').onsubmit=async e=>{
+    e.preventDefault();$('loginButton').disabled=true;message('loginError');const password=$('password').value,g=state.epoch;
+    try{
+      let response;
+      if(navigator.onLine)try{response=await fetch('/api/login',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({password})});}catch(e){if(!(e instanceof TypeError))throw e;}
+      if(g!==state.epoch)return;
+      if(response){const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'เข้าสู่ระบบไม่สำเร็จ');try{await local.unlock(password,true);}catch(e){$('offlineLoginNote').textContent=e.message;}if(g!==state.epoch)return;await enter(false);if(!local.ready())toast('ออนไลน์ได้ แต่คลังออฟไลน์ยังล็อกอยู่');}
+      else{await local.unlock(password,false);if(g!==state.epoch)return;await enter(true);}
+    }catch(e){if(g===state.epoch)message('loginError',e.message);}
+    finally{$('password').value='';$('loginButton').disabled=false;}
+  };
+  function lockApp(){if(!state.signedIn)return;const online=!state.offlineOnly&&navigator.onLine;resetSession();if(online)fetch('/api/logout',{method:'POST',credentials:'same-origin',keepalive:true,cache:'no-store'}).catch(()=>{});}
+  $('logout').onclick=lockApp;$('reconnect').onclick=lockApp;
+  $('refresh').onclick=async()=>{closeMenus();try{if(localView()){await readLocal();await load(true);}else{await loadAlbums();await load(true);await loadStorage();}}catch(e){if(state.signedIn)toast(e.message);}};
+  $('clearLocal').onclick=()=>action({title:'ล้างคลังออฟไลน์ในเครื่อง?',text:'ลบสำเนาในอุปกรณ์นี้เท่านั้น ไม่ลบไฟล์บนคลาวด์',button:'ล้างข้อมูล',danger:true,run:async()=>{await local.clear();$('offlineLoginNote').textContent='ล้างแล้ว กรุณาเข้าสู่ระบบออนไลน์อีกครั้ง';}});
   $('more').onclick=()=>load();$('search').oninput=()=>{state.query=$('search').value;draw();};
   function action({title,text='',name,button='บันทึก',danger=false,run}){
     state.action=run;$('actionTitle').textContent=title;$('actionText').textContent=text;hidden('actionText',!text);hidden('actionField',name===undefined);$('actionInput').required=name!==undefined;$('actionInput').value=name??'';$('actionSubmit').textContent=button;$('actionSubmit').classList.toggle('danger',danger);message('actionError');openDialog('actionDialog');if(name!==undefined)$('actionInput').focus();
@@ -102,7 +125,7 @@
   $('renameAlbum').onclick=()=>{const a=state.albums.find(x=>x.id===state.album);if(!a)return;action({title:'เปลี่ยนชื่ออัลบั้ม',name:a.name,run:async name=>{if(!name)throw Error('กรุณาตั้งชื่ออัลบั้ม');await api(albumURL(a.id),{method:'PATCH',body:JSON.stringify({name})});await loadAlbums();toast('เปลี่ยนชื่อแล้ว');}});};
   $('deleteAlbum').onclick=()=>{const id=state.album;if(!id)return;action({title:'ลบอัลบั้มนี้?',text:'ภาพต้นฉบับยังอยู่ในภาพทั้งหมด การลบจะนำออกเฉพาะอัลบั้ม',button:'ลบอัลบั้ม',danger:true,run:async()=>{await api(albumURL(id),{method:'DELETE'});state.album='';await loadAlbums();await load(true);toast('ลบอัลบั้มแล้ว');}});};
   function setFiles(files){state.files=[...files];$('fileSummary').textContent=state.files.length?state.files.length+' ไฟล์ · '+fmtBytes(state.files.reduce((n,f)=>n+f.size,0))+'\n'+state.files.slice(0,4).map(f=>f.name).join('\n')+(state.files.length>4?'\nและอีก '+(state.files.length-4)+' ไฟล์':''):'ยังไม่ได้เลือกไฟล์';$('uploadButton').disabled=!state.files.length||state.uploading;}
-  function openUpload(){if(!state.uploading){$('files').value='';setFiles([]);selectOptions($('uploadAlbum'),true,state.album);hidden('uploadProgress',true);message('uploadStatus');}openDialog('uploadPanel');}
+  function openUpload(){if(state.offlineOnly||!navigator.onLine)return;if(!state.uploading){$('files').value='';setFiles([]);selectOptions($('uploadAlbum'),true,state.album);hidden('uploadProgress',true);message('uploadStatus');}openDialog('uploadPanel');}
   $('toggleUpload').onclick=openUpload;$('emptyUpload').onclick=openUpload;$('files').onchange=()=>setFiles($('files').files);
   $('cancelUpload').onclick=()=>{if(!state.uploading)closeDialog('uploadPanel');};
   const drop=$('dropzone');
@@ -130,16 +153,16 @@
         await load(true);await loadStorage();if(!failed.length){closeDialog('uploadPanel');toast('อัปโหลดสำเร็จ '+ok+' ไฟล์');}}
     }finally{state.uploading=false;lockDialog('uploadPanel',false);for(const id of ['files','uploadAlbum','cancelUpload','logout'])$(id).disabled=false;$('uploadButton').disabled=!state.files.length;}
   };
-  function showImage(id){
+  async function showImage(id){
     const items=shown(),i=items.findIndex(x=>x.id===id),x=items[i];if(!x)return;
-    state.view=id;clearVideo();hidden('viewerImage',video(x));if(video(x)){$('viewerImage').removeAttribute('src');$('viewerVideo').src=imgURL(id)+'/file';hidden('viewerVideo',false);}else{$('viewerImage').src=imgURL(id)+'/file';$('viewerImage').alt=x.name;}$('viewerName').textContent=x.name;$('viewerMeta').textContent=fmtBytes(x.sizeBytes)+' · '+fmtDate(x.createdAt);
+    state.view=id;clearVideo();revokeView();$('viewerImage').removeAttribute('src');hidden('viewerImage',video(x));let url=imgURL(id)+'/file';if(localView()){const g=state.epoch;try{const b=await local.blob(id,x.mime);if(g!==state.epoch||state.view!==id)return;url=URL.createObjectURL(b);state.viewURL=url;}catch(e){if(g===state.epoch)toast(e.message);return;}}if(video(x)){$('viewerVideo').src=url;hidden('viewerVideo',false);}else{$('viewerImage').src=url;$('viewerImage').alt=x.name;}$('viewerName').textContent=x.name;$('viewerMeta').textContent=fmtBytes(x.sizeBytes)+' · '+fmtDate(x.createdAt);
     $('viewerDetails').textContent=[[x.provider,x.model].filter(Boolean).join(' · '),x.prompt].filter(Boolean).join('\n');
-    $('viewerDownload').href=imgURL(id)+'/file?download=1';$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album);openDialog('viewer');
+    $('viewerDownload').href=localView()?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||!local.ready()||!navigator.onLine);hidden('removeLocal',!localView());$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
   }
   function step(n){const items=shown(),i=items.findIndex(x=>x.id===state.view);if(items[i+n])showImage(items[i+n].id);}
   $('grid').onclick=e=>{const b=e.target.closest('[data-view]');if(b)showImage(b.dataset.view);};
   $('prevImage').onclick=()=>step(-1);$('nextImage').onclick=()=>step(1);$('closeViewer').onclick=()=>closeDialog('viewer');
-  $('viewer').addEventListener('close',()=>{$('viewerImage').removeAttribute('src');clearVideo();state.view='';closeMenus();});
+  $('viewer').addEventListener('close',()=>{$('viewerImage').removeAttribute('src');clearVideo();revokeView();state.view='';closeMenus();});
   document.addEventListener('keydown',e=>{if(!$('viewer').open||$('actionDialog').open||$('albumDialog').open)return;if(e.target===$('viewerVideo'))return;if(e.key==='ArrowLeft'){e.preventDefault();step(-1);}if(e.key==='ArrowRight'){e.preventDefault();step(1);}});
   $('viewerAdd').onclick=()=>{if(!state.view)return;state.member=state.view;if(!state.albums.length){action({title:'สร้างอัลบั้มก่อน',text:'ตั้งชื่ออัลบั้มใหม่เพื่อจัดเก็บภาพนี้',name:'',button:'สร้างและเพิ่ม',run:async name=>{if(!name)throw Error('กรุณาตั้งชื่ออัลบั้ม');const id=state.member,a=await api('/api/albums',{method:'POST',body:JSON.stringify({name})});await api(albumURL(a.id)+'/images/'+encodeURIComponent(id),{method:'PUT'});await loadAlbums();closeDialog('viewer');toast('สร้างอัลบั้มและเพิ่มภาพแล้ว');}});return;}
     selectOptions($('memberAlbum'),false,state.album);message('memberError');openDialog('albumDialog');};
@@ -147,5 +170,43 @@
   $('memberForm').onsubmit=async e=>{e.preventDefault();const album=$('memberAlbum').value,id=state.member;if(!album||!id||$('albumDialog').dataset.busy==='1')return;lockDialog('albumDialog',true);$('memberSave').disabled=true;try{await api(albumURL(album)+'/images/'+encodeURIComponent(id),{method:'PUT'});closeDialog('albumDialog');closeDialog('viewer');if(state.album===album)await load(true);toast('เพิ่มภาพเข้าอัลบั้มแล้ว');}catch(e){if(state.signedIn)message('memberError',e.message);}finally{lockDialog('albumDialog',false);$('memberSave').disabled=false;}};
   function removeImage(permanent){const id=state.view,album=state.album;if(!id||(!permanent&&!album))return;action({title:permanent?'ลบภาพถาวร?':'นำภาพออกจากอัลบั้ม?',text:permanent?'ภาพต้นฉบับจะถูกลบจากคลัง ไม่สามารถกู้คืนด้วยเว็บนี้ได้':'ภาพต้นฉบับจะยังอยู่ในภาพทั้งหมด',button:permanent?'ลบถาวร':'นำออก',danger:permanent,run:async()=>{await api(permanent?imgURL(id):albumURL(album)+'/images/'+encodeURIComponent(id),{method:'DELETE'});closeDialog('viewer');await load(true);await loadStorage();toast(permanent?'ลบภาพแล้ว':'นำภาพออกจากอัลบั้มแล้ว');}});}
   $('viewerRemove').onclick=()=>removeImage(false);$('viewerDelete').onclick=()=>removeImage(true);
-  api('/api/session').then(enter).catch(()=>{if(state.signedIn)resetSession();});
+  async function saveCopies(items){
+    if(state.syncing||!local.ready()||state.offlineOnly||!navigator.onLine)throw Error('ต้องเชื่อมต่ออินเทอร์เน็ตและปลดล็อกคลังในเครื่อง');
+    state.syncing=true;const g=state.epoch;let n=0;
+    try{
+      const known=new Set(state.localItems.map(x=>x.id));
+      if(navigator.storage?.persist)try{await navigator.storage.persist();}catch{}
+      for(const item of items){
+        if(g!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อก');
+        if(known.has(item.id))continue;
+        $('actionText').textContent='กำลังเก็บ '+(n+1)+' ไฟล์ · '+item.name;
+        const response=await fetch(imgURL(item.id)+'/file',{cache:'no-store',credentials:'same-origin'});
+        if(!response.ok)throw Error('ดาวน์โหลดไม่สำเร็จ HTTP '+response.status);
+        const b=await response.blob();if(g!==state.epoch)throw Error('แอปถูกล็อก');
+        await local.save(item,b);n++;
+      }
+      await readLocal();closeDialog('viewer');toast('เก็บออฟไลน์แล้ว '+n+' ไฟล์');
+    }finally{state.syncing=false;if(g===state.epoch)await readLocal().catch(()=>{});}
+  }
+  $('saveLocal').onclick=()=>{const x=state.items.find(i=>i.id===state.view);if(!x)return;action({title:'เก็บไว้ดูออฟไลน์',text:'ดาวน์โหลดไฟล์ต้นฉบับเข้าคลังที่เข้ารหัสในเครื่อง',button:'บันทึก',run:()=>saveCopies([x])});};
+  $('syncLocal').onclick=()=>{const items=[...state.items];action({title:'เก็บรายการที่โหลดไว้ดูออฟไลน์',text:items.length+' ไฟล์ · จำกัดพื้นที่ในเครื่อง 1 GB ไม่รวมโควตาคลาวด์',button:'บันทึก',run:()=>saveCopies(items)});};
+  $('removeLocal').onclick=()=>{const id=state.view;action({title:'ลบสำเนาในเครื่อง?',text:'ไฟล์บนคลาวด์จะยังคงอยู่',button:'ลบสำเนา',danger:true,run:async()=>{await local.remove(id);await readLocal();closeDialog('viewer');await load(true);toast('ลบสำเนาแล้ว');}});};
+  window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;hidden('installApp',false);});
+  $('installApp').onclick=async()=>{closeMenus();if(!installEvent)return;await installEvent.prompt();installEvent=null;hidden('installApp',true);};
+  window.addEventListener('appinstalled',()=>{installEvent=null;hidden('installApp',true);});
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  $('files').addEventListener('click',()=>{pickerUntil=Date.now()+120000;});
+  for(const type of ['change','cancel'])$('files').addEventListener(type,()=>{pickerUntil=0;});
+  document.addEventListener('visibilitychange',()=>{
+    if(!standalone())return;
+    if(document.hidden){hiddenAt=Date.now();if(state.signedIn&&Date.now()>pickerUntil)lockApp();}
+    else if(state.signedIn&&hiddenAt&&Date.now()>pickerUntil)lockApp();
+    if(!document.hidden)hiddenAt=0;
+  });
+  window.addEventListener('pagehide',()=>{if(state.signedIn)lockApp();});
+  window.addEventListener('offline',async()=>{if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;closeDialog('viewer');await readLocal().catch(()=>{});drawAlbums();await load(true);});
+  window.addEventListener('online',()=>{if(state.signedIn){networkUI();if(!state.offlineOnly)$('refresh').click();}});
+  // Never restore the UI from a server cookie: every new launch asks for the password.
+  if(!navigator.onLine)$('offlineLoginNote').textContent='ออฟไลน์ · ใช้รหัสเดิมเพื่อปลดล็อกไฟล์ในเครื่อง';
+
 })();
