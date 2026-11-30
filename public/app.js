@@ -4,7 +4,7 @@
   const state={items:[],albums:[],album:'',cursor:null,query:'',generation:0,epoch:0,loading:false,uploading:false,signedIn:false,view:'',member:'',files:[],action:null,storage:null,offlineOnly:false,localItems:[],urls:new Map(),viewURL:'',syncing:false};
   const local=window.VaultOffline, localAlbum='@offline';
   let observer,installEvent,pickerUntil=0,hiddenAt=0;
-  const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+  const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true||navigator.userAgent.includes('ImageVaultAndroid/');
   const localView=()=>state.offlineOnly||state.album===localAlbum;
   function revokeThumbs(){observer?.disconnect();for(const url of state.urls.values())URL.revokeObjectURL(url);state.urls.clear();}
   function revokeView(){if(state.viewURL)URL.revokeObjectURL(state.viewURL);state.viewURL='';}
@@ -194,7 +194,18 @@
   window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;hidden('installApp',false);});
   $('installApp').onclick=async()=>{closeMenus();if(!installEvent)return;await installEvent.prompt();installEvent=null;hidden('installApp',true);};
   window.addEventListener('appinstalled',()=>{installEvent=null;hidden('installApp',true);});
-  if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  if('serviceWorker' in navigator){
+    let hadController=!!navigator.serviceWorker.controller, reloadForUpdate=false;
+    navigator.serviceWorker.addEventListener('controllerchange',()=>{
+      if(hadController&&!state.signedIn&&!reloadForUpdate){reloadForUpdate=true;location.reload();}
+      else if(hadController&&state.signedIn)toast('มีเว็บรุ่นใหม่ · เปิดแอปใหม่เพื่ออัปเดต');
+      hadController=true;
+    });
+    navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(reg=>{
+      const applyWhenLocked=()=>{if(!state.signedIn&&reg.waiting)reg.waiting.postMessage({type:'VAULT_ACTIVATE'});};
+      applyWhenLocked();reg.addEventListener('updatefound',()=>{const worker=reg.installing;worker?.addEventListener('statechange',()=>{if(worker.state==='installed')applyWhenLocked();});});reg.update().catch(()=>{});
+    }).catch(()=>{});
+  }
   $('files').addEventListener('click',()=>{pickerUntil=Date.now()+120000;});
   for(const type of ['change','cancel'])$('files').addEventListener(type,()=>{pickerUntil=Date.now()+1500;});
   document.addEventListener('visibilitychange',()=>{
@@ -203,6 +214,7 @@
     else if(state.signedIn&&hiddenAt&&Date.now()>pickerUntil)lockApp();
     if(!document.hidden)hiddenAt=0;
   });
+  window.addEventListener('vault-native-lock',()=>{if(state.signedIn)lockApp();});
   window.addEventListener('pagehide',()=>{if(state.signedIn)lockApp();});
   window.addEventListener('offline',async()=>{if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;document.querySelectorAll('dialog[open]').forEach(d=>d.close());await readLocal().catch(()=>{});drawAlbums();await load(true);});
   window.addEventListener('online',()=>{if(state.signedIn){networkUI();if(!state.offlineOnly)$('refresh').click();}});

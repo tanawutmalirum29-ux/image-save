@@ -4,8 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "test": "node --test test/*.test.js"
+    "deploy": "npm run prepare:web && wrangler deploy",
+    "test": "node --test test/*.test.js",
+    "prepare:web": "node scripts/stamp-web.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.45.0"

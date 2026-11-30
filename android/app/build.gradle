@@ -1,0 +1,37 @@
+plugins { id 'com.android.application' }
+def versions = new Properties()
+rootProject.file('version.properties').withInputStream { versions.load(it) }
+def signingFile = System.getenv('ANDROID_KEYSTORE_PATH')
+def hasSigning = signingFile && System.getenv('ANDROID_STORE_PASSWORD') && System.getenv('ANDROID_KEY_ALIAS') && System.getenv('ANDROID_KEY_PASSWORD')
+android {
+    namespace 'com.tanawut.imagevault'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.tanawut.imagevault'
+        minSdk 26
+        targetSdk 35
+        versionCode versions.getProperty('VERSION_CODE').toInteger()
+        versionName versions.getProperty('VERSION_NAME')
+    }
+    signingConfigs {
+        if (hasSigning) {
+            release {
+                storeFile file(signingFile)
+                storePassword System.getenv('ANDROID_STORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug'; versionNameSuffix '-debug' }
+        release {
+            if (hasSigning) signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+tasks.configureEach { t ->
+    if (t.name == 'assembleRelease' && !hasSigning) t.doFirst { throw new GradleException('Release requires the original private signing key') }
+}
