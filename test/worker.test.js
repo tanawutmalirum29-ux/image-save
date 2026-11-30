@@ -38,7 +38,7 @@ const req = (path, method = 'GET', body = null, headers = {}) => new Request('ht
 
  test('internal service API uploads, verifies, lists and reads a private image', async () => {
   const e = env(), user = 'a'.repeat(32), id = '12345678-1234-1234-1234-123456789abc';
-  const bytes = Uint8Array.from([1, 2, 3, 4, 5]);
+  const bytes = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
   const meta = btoa(JSON.stringify({ name: 'sample.png', createdAt: 1000, prompt: 'hello', model: 'model-x' }));
   const put = await worker.fetch(req(`/internal/v1/users/${user}/images/${id}`, 'PUT', bytes, { authorization: 'Bearer test-service-token', 'content-type': 'image/png', 'x-image-meta': meta }), e);
   assert.equal(put.status, 201);
@@ -129,4 +129,23 @@ test('manual video upload, range playback, private storage and concurrent quota 
   assert.ok(concurrent.some(x=>x.status===201));
   const final=await (await call('/api/storage')).json();assert.ok(final.usedBytes<=final.limitBytes);
   delete e.VAULT_QUOTA;assert.equal((await upload()).status,503);
+});
+
+test('service video, quota status, repeat at capacity and rejection of new writes',async()=>{
+  const e=env(), user='a'.repeat(32), id='12345678-1234-1234-1234-123456789abc';
+  const base='/internal/v1/users/'+user+'/images';
+  const headers={authorization:'Bearer test-service-token','content-type':'video/mp4','x-image-meta':btoa(JSON.stringify({createdAt:1000}))};
+  const bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const call=(p,m='GET',b=null,h=headers)=>worker.fetch(req(p,m,b,h),e);
+  assert.equal((await call('/internal/v1/storage','GET',null,{})).status,401);
+  assert.equal((await call(base+'/'+id,'PUT',bytes)).status,201);
+  assert.equal((await (await call(base+'?media=all')).json()).items.length,1);
+  assert.equal((await (await call(base)).json()).items.length,0);
+  assert.deepEqual(new Uint8Array(await (await call(base+'/'+id+'/file')).arrayBuffer()),bytes);
+  const used=(await (await call('/internal/v1/storage')).json()).usedBytes;
+  const list=e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);
+  e.IMAGE_BUCKET.list=async options=>{const page=await list(options);if(!options.prefix&&!options.cursor)page.objects.push({key:'filler',size:9990000000-used});return page;};
+  assert.equal((await call(base+'/'+id,'PUT',bytes)).status,201);
+  assert.equal((await call(base+'/22345678-1234-1234-1234-123456789abc','PUT',bytes)).status,507);
+  assert.equal((await (await call('/internal/v1/storage')).json()).remainingBytes,0);
 });
