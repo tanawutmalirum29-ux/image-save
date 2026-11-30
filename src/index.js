@@ -3,6 +3,11 @@ const IMAGE_TYPES = new Map([
   ['image/jpeg', 'jpg'],
   ['image/webp', 'webp'],
 ]);
+const VIDEO_TYPES = new Map([['video/mp4','mp4'],['video/webm','webm'],['video/quicktime','mov']]);
+const MEDIA_TYPES = new Map([...IMAGE_TYPES,...VIDEO_TYPES]);
+const STORAGE_LIMIT = 9_990_000_000;
+const FREE_STORAGE = 10_000_000_000;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
 const SESSION_COOKIE = 'image_vault_session';
@@ -64,7 +69,7 @@ function serviceAuthorized(request, env) {
   return !!expected && constantTimeEqual(given, expected);
 }
 function objectKey(userId, id, mime, createdAt = Date.now()) {
-  const ext = IMAGE_TYPES.get(mime);
+  const ext = MEDIA_TYPES.get(mime);
   const stamp = String(Math.max(0, Number(createdAt) || Date.now())).padStart(13, '0');
   // Reverse timestamp makes R2's lexicographic listing put newest images first.
   const order = String(9_999_999_999_999 - Number(stamp)).padStart(13, '0');
@@ -77,7 +82,7 @@ async function getObjectKey(bucket, userId, id) {
     try { const value = await index.json(); if (typeof value.key === 'string' && value.key.startsWith(`users/${userId}/images/`)) return value.key; } catch { /* stale index falls through */ }
   }
   // Compatibility fallback for any early/manual uploads using the original ID-only key.
-  for (const ext of ['png', 'jpg', 'webp']) {
+  for (const ext of ['png', 'jpg', 'webp', 'mp4', 'webm', 'mov']) {
     const candidate = `users/${userId}/images/${id}.${ext}`;
     if (await bucket.head(candidate)) return candidate;
   }
@@ -86,7 +91,7 @@ async function getObjectKey(bucket, userId, id) {
 function itemFromObject(object) {
   const m = object.customMetadata || {};
   const filename = object.key.split('/').pop();
-  const id = filename.includes('_') ? filename.slice(filename.indexOf('_') + 1).replace(/\.(png|jpg|webp)$/i, '') : filename.replace(/\.(png|jpg|webp)$/i, '');
+  const id = filename.includes('_') ? filename.slice(filename.indexOf('_') + 1).replace(/\.(png|jpg|webp|mp4|webm|mov)$/i, '') : filename.replace(/\.(png|jpg|webp|mp4|webm|mov)$/i, '');
   return {
     id,
     mime: m.mime || object.httpMetadata?.contentType || 'application/octet-stream',
@@ -100,7 +105,7 @@ function itemFromObject(object) {
     aspect: m.aspect || '',
   };
 }
-async function listObjects(bucket, userId, cursor, limit) {
+async function listObjects(bucket, userId, cursor, limit, imagesOnly = false) {
   const result = await bucket.list({
     prefix: `users/${userId}/images/`,
     limit,
@@ -109,12 +114,12 @@ async function listObjects(bucket, userId, cursor, limit) {
   });
   return {
     // Object keys encode reverse timestamps, so R2's default lexicographic order is newest-first.
-    items: result.objects.map(itemFromObject),
+    items: result.objects.map(itemFromObject).filter(x => !imagesOnly || IMAGE_TYPES.has(x.mime)),
     truncated: !!result.truncated,
     cursor: result.truncated ? result.cursor : null,
   };
 }
-function contentResponse(object, download = false) {
+function contentResponse(object, download = false, range = null) {
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set('etag', object.httpEtag);
@@ -122,30 +127,55 @@ function contentResponse(object, download = false) {
   headers.set('x-content-type-options', 'nosniff');
   headers.set('content-security-policy', "default-src 'none'; sandbox");
   headers.set('content-disposition', `${download ? 'attachment' : 'inline'}; filename="${object.key.split('/').pop()}"`);
-  return new Response(object.body, { headers });
+  headers.set('accept-ranges','bytes');
+  headers.set('content-length',String(range ? range.length : object.size));
+  if (range) headers.set('content-range',`bytes ${range.offset}-${range.offset+range.length-1}/${object.size}`);
+  return new Response(object.body, { headers, status:range?206:200 });
 }
 
 
+async function readMedia(bucket,key,request,download) {
+  if (!key) return json({error:'ไม่พบไฟล์'},404);
+  const raw=request.headers.get('range');
+  let range=null;
+  if(raw){
+    const head=await bucket.head(key);
+    if(!head)return json({error:'ไม่พบไฟล์'},404);
+    const size=head.size;
+    const m=/^bytes=(\d*)-(\d*)$/.exec(raw.trim());
+    const invalid=()=>new Response(null,{status:416,headers:{'content-range':'bytes */'+size,'accept-ranges':'bytes','cache-control':'no-store'}});
+    if(!m||(!m[1]&&!m[2])||!size)return invalid();
+    let start=m[1]?Number(m[1]):Math.max(0,size-Number(m[2]));
+    let end=m[1]&&m[2]?Math.min(size-1,Number(m[2])):size-1;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||start>=size||end<start)return invalid();
+    range={offset:start,length:end-start+1};
+  }
+  const object=await bucket.get(key,range?{range}:undefined);
+  return object?contentResponse(object,download,range):json({error:'ไม่พบไฟล์'},404);
+}
 function validImageSignature(mime, b) {
   const matches = (offset, sig) => sig.every((n,i) => b[offset+i] === n);
   if (mime === 'image/png') return b.length >= 24 && matches(0,[137,80,78,71,13,10,26,10]);
   if (mime === 'image/jpeg') return b.length >= 4 && matches(0,[255,216,255]);
   if (mime === 'image/webp') return b.length >= 16 && matches(0,[82,73,70,70]) && matches(8,[87,69,66,80]);
+  if (mime === 'video/mp4' || mime === 'video/quicktime') return b.length >= 16 && matches(4,[102,116,121,112]);
+  if (mime === 'video/webm') return b.length >= 8 && matches(0,[26,69,223,163]);
   return false;
 }
 async function storeImage(request, env, userId, id, browserMeta = null) {
     const mime = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (!IMAGE_TYPES.has(mime)) return json({ error: 'Only PNG, JPEG and WebP images are accepted' }, 415);
+    if (!(browserMeta ? MEDIA_TYPES : IMAGE_TYPES).has(mime)) return json({ error: 'รองรับ PNG, JPEG, WebP, MP4, WebM และ MOV สำหรับเว็บ (API เดิมรองรับภาพเท่านั้น)' }, 415);
+    const maxBytes=VIDEO_TYPES.has(mime)?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES;
     const contentLength = Number(request.headers.get('content-length') || 0);
-    if (contentLength > MAX_IMAGE_BYTES) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
+    if (contentLength > maxBytes) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
     const bytes = await request.arrayBuffer();
-    if (!bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) return json({ error: 'Invalid image size' }, 413);
+    if (!bytes.byteLength || bytes.byteLength > maxBytes) return json({ error: 'Invalid image size' }, 413);
     let meta = browserMeta || {};
-    if (browserMeta && !validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดภาพ' }, 415);
+    if (browserMeta && !validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดสื่อ' }, 415);
     if (!browserMeta) { try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta') || ''))); } catch { /* optional metadata */ } }
     const metadata = {
       mime,
-      name: safeText(meta.name || `image-${id}.${IMAGE_TYPES.get(mime)}`, 180),
+      name: safeText(meta.name || `media-${id}.${MEDIA_TYPES.get(mime)}`, 180),
       createdAt: String(Math.max(0, Number(meta.createdAt) || Date.now())),
       archivedAt: String(Date.now()),
       prompt: safeText(meta.prompt, 500),
@@ -155,6 +185,9 @@ async function storeImage(request, env, userId, id, browserMeta = null) {
     };
     const key = objectKey(userId, id, mime, metadata.createdAt);
     if (!key) return json({ error: 'Unsupported image type' }, 415);
+    const indexBody=JSON.stringify({key,mime,sizeBytes:bytes.byteLength});
+    // Reserve the complete image/video and index before writing either.
+    await env.checkQuota(bytes.byteLength+utf8.encode(indexBody).byteLength);
     const sha256 = await crypto.subtle.digest('SHA-256', bytes);
     await env.IMAGE_BUCKET.put(key, bytes, {
       sha256, // Ask R2 to verify the received object against the upload checksum.
@@ -163,7 +196,7 @@ async function storeImage(request, env, userId, id, browserMeta = null) {
     });
     const saved = await env.IMAGE_BUCKET.head(key);
     if (!saved || saved.size !== bytes.byteLength) return json({ error: 'Stored image verification failed' }, 502);
-    await env.IMAGE_BUCKET.put(indexKey(userId, id), JSON.stringify({ key, mime, sizeBytes: saved.size }), { httpMetadata: { contentType: 'application/json' } });
+    await env.IMAGE_BUCKET.put(indexKey(userId, id), indexBody, { httpMetadata: { contentType: 'application/json' } });
     const indexCheck = await env.IMAGE_BUCKET.head(indexKey(userId, id));
     if (!indexCheck) return json({ error: 'Image index verification failed' }, 502);
     return json({ id, key, sizeBytes: saved.size, archivedAt: Date.now() }, 201);
@@ -210,11 +243,8 @@ async function handleAlbums(request,env,url,owner) {
     const items = await Promise.all(page.objects.map(async m=>{
       const key = m.customMetadata?.key;
       if (!key || !key.startsWith(`users/${owner}/images/`)) return null;
-      const o = await bucket.get(key);
-      if (!o) return null;
-      const item = itemFromObject(o);
-      await o.body?.cancel();
-      return item;
+      const o = await bucket.head(key);
+      return o ? itemFromObject(o) : null;
     }));
     return json({items:items.filter(Boolean),cursor:page.truncated?page.cursor:null,truncated:!!page.truncated});
   }
@@ -254,15 +284,14 @@ async function handleInternal(request, env, url) {
   const isList = !id;
   if (isList && request.method === 'GET') {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
-    return json(await listObjects(env.IMAGE_BUCKET, userId, url.searchParams.get('cursor') || '', limit));
+    return json(await listObjects(env.IMAGE_BUCKET, userId, url.searchParams.get('cursor') || '', limit, true));
   }
   if (!isList && request.method === 'PUT') {
     return storeImage(request, env, userId, id);
   }
   if (!isList && request.method === 'GET') {
     const key = await getObjectKey(env.IMAGE_BUCKET, userId, id);
-    const object = key ? await env.IMAGE_BUCKET.get(key) : null;
-    return object ? contentResponse(object, url.searchParams.get('download') === '1') : json({ error: 'Not found' }, 404);
+    return readMedia(env.IMAGE_BUCKET,key,request,url.searchParams.get('download') === '1');
   }
   if (!isList && request.method === 'DELETE') {
     const key = await getObjectKey(env.IMAGE_BUCKET, userId, id);
@@ -290,6 +319,10 @@ async function handleViewer(request, env, url) {
   if (!(await verifySession(request, env))) return json({ error: 'ต้องเข้าสู่ระบบก่อน' }, 401);
   const owner = await viewerOwner(env);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
+  if (url.pathname === '/api/storage' && request.method === 'GET') {
+    const usedBytes=await env.storageUsage();
+    return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
+  }
   if (url.pathname === '/api/albums' || url.pathname.startsWith('/api/albums/')) return handleAlbums(request,env,url,owner);
   if (url.pathname === '/api/images' && request.method === 'POST') {
     const album = url.searchParams.get('album');
@@ -313,8 +346,7 @@ async function handleViewer(request, env, url) {
     const [, id] = media;
     if (request.method === 'GET') {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
-      const object = key ? await env.IMAGE_BUCKET.get(key) : null;
-      return object ? contentResponse(object, url.searchParams.get('download') === '1') : json({ error: 'ไม่พบภาพ' }, 404);
+      return readMedia(env.IMAGE_BUCKET,key,request,url.searchParams.get('download') === '1');
     }
     if (request.method === 'DELETE') {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
@@ -326,10 +358,76 @@ async function handleViewer(request, env, url) {
   return json({ error: 'Not found' }, 404);
 }
 
+class QuotaExceeded extends Error {}
+async function bucketUsage(bucket) {
+  let total=0,cursor;
+  do {
+    const page=await bucket.list({limit:1000,...(cursor?{cursor}:{})});
+    for(const object of page.objects) {
+      if(!Number.isSafeInteger(object.size)||object.size<0)throw Error('Invalid R2 size');
+      total+=object.size;
+    }
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid R2 cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  return total;
+}
+// All write routes use one global Durable Object per bucket, not one per user.
+export class VaultQuota {
+  constructor(ctx,env){this.env=env;this.tail=Promise.resolve();}
+  fetch(request){
+    const result=this.tail.then(()=>this.handle(request));
+    this.tail=result.then(()=>{},()=>{});
+    return result;
+  }
+  async handle(request){
+    const raw=this.env.IMAGE_BUCKET;
+    if(!raw)return json({error:'R2 bucket binding is missing'},503);
+    let used;
+    const storageUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
+    const checkQuota=async bytes=>{
+      if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('Invalid write size');
+      if((await storageUsage())+bytes>STORAGE_LIMIT)throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอ (จำกัด 9.99 GB)');
+    };
+    const bucket={
+      get:(...args)=>raw.get(...args),head:(...args)=>raw.head(...args),list:(...args)=>raw.list(...args),
+      delete:(...args)=>raw.delete(...args),
+      put:async(key,value,options)=>{
+        const size=typeof value==='string'?utf8.encode(value).byteLength:value.byteLength;
+        // Conservatively count a replacement in full until the next actual bucket scan.
+        await checkQuota(size);
+        const result=await raw.put(key,value,options);
+        used+=size;return result;
+      }
+    };
+    const env={...this.env,IMAGE_BUCKET:bucket,checkQuota,storageUsage};
+    const url=new URL(request.url);
+    try {
+      if(url.pathname.startsWith('/internal/'))return await handleInternal(request,env,url);
+      if(url.pathname.startsWith('/api/'))return await handleViewer(request,env,url);
+      return json({error:'Not found'},404);
+    }catch(e){
+      if(e instanceof QuotaExceeded)return json({error:e.message,code:'STORAGE_FULL'},507);
+      console.error('quota request failed',e?.message);return json({error:'ไม่สามารถตรวจสอบหรือบันทึกพื้นที่คลังได้'},503);
+    }
+  }
+}
+function isQuotaRoute(request,url) {
+  if(url.pathname==='/api/storage'&&request.method==='GET')return true;
+  if(['GET','HEAD'].includes(request.method))return false;
+  if(url.pathname==='/api/login'||url.pathname==='/api/logout')return false;
+  return url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/');
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
+      if(isQuotaRoute(request,url)){
+        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):await verifySession(request,env);
+        if(!authorized)return json({error:'Unauthorized'},401);
+        if(!env.VAULT_QUOTA)return json({error:'Storage quota binding is missing; writes disabled'},503);
+        return await env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(request);
+      }
       if (url.pathname.startsWith('/internal/')) return await handleInternal(request, env, url);
       if (url.pathname.startsWith('/api/')) return await handleViewer(request, env, url);
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Method not allowed' }, 405);
@@ -337,7 +435,7 @@ export default {
       const headers = new Headers(asset.headers);
       headers.set('x-content-type-options', 'nosniff');
       headers.set('referrer-policy', 'no-referrer');
-      headers.set('content-security-policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+      headers.set('content-security-policy', "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
       return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
     } catch (error) {
       console.error('image-save request failed', error?.message || error);

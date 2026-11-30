@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker from '../src/index.js';
+import worker, { VaultQuota } from '../src/index.js';
 
 function fakeBucket() {
   const values = new Map();
@@ -20,8 +20,8 @@ function fakeBucket() {
       values.set(key, bytes);
       meta.set(key, options.customMetadata || {});
     },
-    async head(key) { const bytes = values.get(key); return bytes ? { size: bytes.length } : null; },
-    async get(key) { const bytes = values.get(key); return bytes ? object(key, bytes) : null; },
+    async head(key) { const bytes = values.get(key); return bytes ? object(key,bytes) : null; },
+    async get(key,opts) { const bytes=values.get(key);if(!bytes)return null;const o=object(key,bytes);if(opts?.range){const {offset,length}=opts.range;o.body=new ReadableStream({start(c){c.enqueue(bytes.slice(offset,offset+length));c.close();}});}return o; },
     async delete(key) { for (const k of [key].flat()) { values.delete(k); meta.delete(k); } },
     async list({ prefix = '', limit = 100, cursor = '', include = [] } = {}) {
       const keys = [...values.keys()].filter(k => k.startsWith(prefix)).sort();
@@ -33,7 +33,7 @@ function fakeBucket() {
     values,
   };
 }
-const env = () => ({ IMAGE_BUCKET: fakeBucket(), VAULT_SERVICE_TOKEN: 'test-service-token', VAULT_VIEW_PASSWORD: 'gallery-password', VAULT_SESSION_SECRET: 'a-long-session-secret-for-unit-tests', ASSETS: { async fetch() { return new Response('asset'); } } });
+const env = () => { const e=({ IMAGE_BUCKET: fakeBucket(), VAULT_SERVICE_TOKEN: 'test-service-token', VAULT_VIEW_PASSWORD: 'gallery-password', VAULT_SESSION_SECRET: 'a-long-session-secret-for-unit-tests', ASSETS: { async fetch() { return new Response('asset'); } } });const quota=new VaultQuota({},e);e.VAULT_QUOTA={idFromName:x=>x,get:()=>quota};return e; };
 const req = (path, method = 'GET', body = null, headers = {}) => new Request('https://vault.test' + path, { method, ...(body !== null ? { body } : {}), headers });
 
  test('internal service API uploads, verifies, lists and reads a private image', async () => {
@@ -102,4 +102,31 @@ test('browser upload and albums require authentication, preserve originals, and 
   assert.deepEqual([...new Uint8Array(await (await call(img)).arrayBuffer())],[...png]);
   assert.equal((await call(img,'DELETE')).status,200);
   assert.equal((await call(img)).status,404);
+});
+
+test('manual video upload, range playback, private storage and concurrent quota guard',async()=>{
+  const e=env();
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const upload=()=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':'clip.mp4'});
+  const saved=await upload();assert.equal(saved.status,201);
+  const {id}=await saved.json();
+  const path='/api/images/'+id+'/file';
+  const range=await call(path,'GET',null,{range:'bytes=4-7'});
+  assert.equal(range.status,206);assert.equal(range.headers.get('content-range'),'bytes 4-7/16');
+  assert.deepEqual([...new Uint8Array(await range.arrayBuffer())],[102,116,121,112]);
+  assert.equal((await call(path,'GET',null,{range:'bytes=99-'})).status,416);
+  assert.equal((await worker.fetch(req(path),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/storage'),e)).status,401);
+  const usage=await (await call('/api/storage')).json();
+  assert.equal(usage.limitBytes,9990000000);assert.ok(usage.usedBytes>bytes.length);
+  const originalList=e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);
+  e.IMAGE_BUCKET.list=async options=>{const page=await originalList(options);if(!options.prefix&&!options.cursor)page.objects.push({key:'existing-other-owner',size:9990000000-usage.usedBytes-250});return page;};
+  const concurrent=await Promise.all([upload(),upload(),upload()]);
+  assert.ok(concurrent.some(x=>x.status===507));
+  assert.ok(concurrent.some(x=>x.status===201));
+  const final=await (await call('/api/storage')).json();assert.ok(final.usedBytes<=final.limitBytes);
+  delete e.VAULT_QUOTA;assert.equal((await upload()).status,503);
 });
