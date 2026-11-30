@@ -22,7 +22,7 @@ function fakeBucket() {
     },
     async head(key) { const bytes = values.get(key); return bytes ? { size: bytes.length } : null; },
     async get(key) { const bytes = values.get(key); return bytes ? object(key, bytes) : null; },
-    async delete(key) { values.delete(key); meta.delete(key); },
+    async delete(key) { for (const k of [key].flat()) { values.delete(k); meta.delete(k); } },
     async list({ prefix = '', limit = 100, cursor = '', include = [] } = {}) {
       const keys = [...values.keys()].filter(k => k.startsWith(prefix)).sort();
       const start = cursor ? Math.max(0, keys.findIndex(k => k === cursor) + 1) : 0;
@@ -65,4 +65,41 @@ test("viewer login gates gallery and viewer cannot see another owner's prefix", 
   assert.deepEqual(await session.json(), { loggedIn: true });
   const list = await worker.fetch(req('/api/images', 'GET', null, { cookie }), e);
   assert.equal(list.status, 200);
+});
+
+test('browser upload and albums require authentication, preserve originals, and isolate owners', async () => {
+  const e=env();
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  assert.equal((await worker.fetch(req('/api/albums','POST','{"name":"x"}'),e)).status,401);
+  assert.equal((await call('/api/albums','POST','{"name":"x"}',{origin:'https://other.test'})).status,403);
+  const created=await call('/api/albums','POST',JSON.stringify({name:'รูปส่วนตัว'}));
+  assert.equal(created.status,201);
+  const album=(await created.json()).id;
+  const base='/api/albums/'+album;
+  assert.equal((await call('/api/images','POST',new Uint8Array([1,2,3]),{'content-type':'image/png'})).status,415);
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const uploaded=await call('/api/images?album='+album,'POST',png,{'content-type':'image/png','x-image-name':encodeURIComponent('ภาพ.png')});
+  assert.equal(uploaded.status,201);
+  const {id}=await uploaded.json();
+  const img='/api/images/'+id;
+  const member=base+'/images/'+id;
+  assert.equal((await (await call(base+'/images')).json()).items[0].name,'ภาพ.png');
+  assert.equal((await (await call('/api/images')).json()).items.length,1);
+  assert.equal((await call(base,'PATCH',JSON.stringify({name:'ใหม่'}))).status,200);
+  assert.equal((await (await call('/api/albums')).json()).items[0].name,'ใหม่');
+  assert.equal((await call(member,'DELETE')).status,200);
+  assert.equal((await (await call(base+'/images')).json()).items.length,0);
+  assert.equal((await call(img)).status,200);
+  assert.equal((await call(member,'PUT')).status,200);
+  assert.equal((await call(member,'PUT')).status,200);
+  assert.equal((await (await call(base+'/images')).json()).items.length,1);
+  assert.equal((await worker.fetch(req(img),e)).status,401);
+  assert.equal((await call(base,'DELETE')).status,200);
+  assert.equal((await call(img)).status,200);
+  assert.equal((await call(base+'/images')).status,404);
+  assert.deepEqual([...new Uint8Array(await (await call(img)).arrayBuffer())],[...png]);
+  assert.equal((await call(img,'DELETE')).status,200);
+  assert.equal((await call(img)).status,404);
 });

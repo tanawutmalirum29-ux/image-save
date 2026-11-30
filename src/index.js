@@ -125,26 +125,24 @@ function contentResponse(object, download = false) {
   return new Response(object.body, { headers });
 }
 
-async function handleInternal(request, env, url) {
-  if (!serviceAuthorized(request, env)) return json({ error: 'Unauthorized' }, 401);
-  if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
-  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
-  if (!match) return json({ error: 'Not found' }, 404);
-  const [, userId, id] = match;
-  const isList = !id;
-  if (isList && request.method === 'GET') {
-    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
-    return json(await listObjects(env.IMAGE_BUCKET, userId, url.searchParams.get('cursor') || '', limit));
-  }
-  if (!isList && request.method === 'PUT') {
+
+function validImageSignature(mime, b) {
+  const matches = (offset, sig) => sig.every((n,i) => b[offset+i] === n);
+  if (mime === 'image/png') return b.length >= 24 && matches(0,[137,80,78,71,13,10,26,10]);
+  if (mime === 'image/jpeg') return b.length >= 4 && matches(0,[255,216,255]);
+  if (mime === 'image/webp') return b.length >= 16 && matches(0,[82,73,70,70]) && matches(8,[87,69,66,80]);
+  return false;
+}
+async function storeImage(request, env, userId, id, browserMeta = null) {
     const mime = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!IMAGE_TYPES.has(mime)) return json({ error: 'Only PNG, JPEG and WebP images are accepted' }, 415);
     const contentLength = Number(request.headers.get('content-length') || 0);
     if (contentLength > MAX_IMAGE_BYTES) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
     const bytes = await request.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) return json({ error: 'Invalid image size' }, 413);
-    let meta = {};
-    try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta') || ''))); } catch { /* optional metadata */ }
+    let meta = browserMeta || {};
+    if (browserMeta && !validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดภาพ' }, 415);
+    if (!browserMeta) { try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta') || ''))); } catch { /* optional metadata */ } }
     const metadata = {
       mime,
       name: safeText(meta.name || `image-${id}.${IMAGE_TYPES.get(mime)}`, 180),
@@ -169,6 +167,97 @@ async function handleInternal(request, env, url) {
     const indexCheck = await env.IMAGE_BUCKET.head(indexKey(userId, id));
     if (!indexCheck) return json({ error: 'Image index verification failed' }, 502);
     return json({ id, key, sizeBytes: saved.size, archivedAt: Date.now() }, 201);
+}
+const albumRoot = owner => `users/${owner}/album-index/`;
+const albumKey = (owner,id) => albumRoot(owner) + id + '.json';
+const memberRoot = (owner,id) => `users/${owner}/album-members/${id}/`;
+const memberKey = (owner,album,id) => memberRoot(owner,album) + id + '.json';
+async function saveAlbum(bucket,owner,id,name) {
+  await bucket.put(albumKey(owner,id),JSON.stringify({id,name}),{
+    httpMetadata:{contentType:'application/json'},customMetadata:{name}
+  });
+}
+async function addMember(bucket,owner,album,id,key) {
+  await bucket.put(memberKey(owner,album,id),JSON.stringify({key}),{
+    httpMetadata:{contentType:'application/json'},customMetadata:{key}
+  });
+}
+async function handleAlbums(request,env,url,owner) {
+  const bucket = env.IMAGE_BUCKET;
+  const method = request.method;
+  if (url.pathname === '/api/albums') {
+    if (method === 'GET') {
+      const cursor = url.searchParams.get('cursor');
+      const page = await bucket.list({prefix:albumRoot(owner),limit:100,include:['customMetadata'],...(cursor?{cursor}:{})});
+      return json({items:page.objects.map(o=>({id:o.key.slice(albumRoot(owner).length,-5),name:o.customMetadata?.name || 'อัลบั้ม'})),cursor:page.truncated?page.cursor:null});
+    }
+    if (method === 'POST') {
+      const body = await request.json().catch(()=>({}));
+      const name = safeText(body?.name,80);
+      if (!name) return json({error:'กรุณาตั้งชื่ออัลบั้ม'},400);
+      const id = crypto.randomUUID();
+      await saveAlbum(bucket,owner,id,name);
+      return json({id,name},201);
+    }
+  }
+  const match = /^\/api\/albums\/([0-9a-f-]{36})(?:\/images(?:\/([0-9a-f-]{36}))?)?$/.exec(url.pathname);
+  if (!match || !ID_RE.test(match[1]) || (match[2] && !ID_RE.test(match[2]))) return json({error:'Not found'},404);
+  const [,album,id] = match;
+  if (!(await bucket.head(albumKey(owner,album)))) return json({error:'ไม่พบอัลบั้ม'},404);
+  if (url.pathname.endsWith('/images') && method === 'GET') {
+    const cursor = url.searchParams.get('cursor');
+    const page = await bucket.list({prefix:memberRoot(owner,album),limit:20,include:['customMetadata'],...(cursor?{cursor}:{})});
+    const items = await Promise.all(page.objects.map(async m=>{
+      const key = m.customMetadata?.key;
+      if (!key || !key.startsWith(`users/${owner}/images/`)) return null;
+      const o = await bucket.get(key);
+      if (!o) return null;
+      const item = itemFromObject(o);
+      await o.body?.cancel();
+      return item;
+    }));
+    return json({items:items.filter(Boolean),cursor:page.truncated?page.cursor:null,truncated:!!page.truncated});
+  }
+  if (id && method === 'PUT') {
+    const key = await getObjectKey(bucket,owner,id);
+    if (!key || !(await bucket.head(key))) return json({error:'ไม่พบภาพ'},404);
+    await addMember(bucket,owner,album,id,key);
+    return json({ok:true});
+  }
+  if (id && method === 'DELETE') {
+    await bucket.delete(memberKey(owner,album,id));
+    return json({ok:true});
+  }
+  if (url.pathname === '/api/albums/'+album && method === 'PATCH') {
+    const body = await request.json().catch(()=>({}));
+    const name = safeText(body?.name,80);
+    if (!name) return json({error:'กรุณาตั้งชื่ออัลบั้ม'},400);
+    await saveAlbum(bucket,owner,album,name);
+    return json({id:album,name});
+  }
+  if (url.pathname === '/api/albums/'+album && method === 'DELETE') {
+    const page = await bucket.list({prefix:memberRoot(owner,album),limit:1000});
+    if (page.truncated) return json({error:'อัลบั้มมีรายการมากเกินไป กรุณานำบางภาพออกก่อน'},409);
+    if (page.objects.length) await bucket.delete(page.objects.map(o=>o.key));
+    await bucket.delete(albumKey(owner,album));
+    return json({ok:true});
+  }
+  return json({error:'Method not allowed'},405);
+}
+
+async function handleInternal(request, env, url) {
+  if (!serviceAuthorized(request, env)) return json({ error: 'Unauthorized' }, 401);
+  if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
+  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
+  if (!match) return json({ error: 'Not found' }, 404);
+  const [, userId, id] = match;
+  const isList = !id;
+  if (isList && request.method === 'GET') {
+    const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
+    return json(await listObjects(env.IMAGE_BUCKET, userId, url.searchParams.get('cursor') || '', limit));
+  }
+  if (!isList && request.method === 'PUT') {
+    return storeImage(request, env, userId, id);
   }
   if (!isList && request.method === 'GET') {
     const key = await getObjectKey(env.IMAGE_BUCKET, userId, id);
@@ -186,6 +275,7 @@ async function handleInternal(request, env, url) {
 
 async function handleViewer(request, env, url) {
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
+  if (!['GET','HEAD'].includes(request.method) && ((request.headers.get('origin') && request.headers.get('origin') !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site')) return json({error:'Forbidden'},403);
   if (url.pathname === '/api/login' && request.method === 'POST') {
     if (!env.VAULT_VIEW_PASSWORD || !env.VAULT_SESSION_SECRET) return json({ error: 'Viewer authentication is not configured' }, 503);
     const body = await request.json().catch(() => ({}));
@@ -200,6 +290,20 @@ async function handleViewer(request, env, url) {
   if (!(await verifySession(request, env))) return json({ error: 'ต้องเข้าสู่ระบบก่อน' }, 401);
   const owner = await viewerOwner(env);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
+  if (url.pathname === '/api/albums' || url.pathname.startsWith('/api/albums/')) return handleAlbums(request,env,url,owner);
+  if (url.pathname === '/api/images' && request.method === 'POST') {
+    const album = url.searchParams.get('album');
+    if (album && (!ID_RE.test(album) || !(await env.IMAGE_BUCKET.head(albumKey(owner,album))))) return json({error:'ไม่พบอัลบั้ม'},404);
+    const id = crypto.randomUUID();
+    let name = '';
+    try { name = decodeURIComponent(request.headers.get('x-image-name') || ''); } catch { return json({error:'ชื่อไฟล์ไม่ถูกต้อง'},400); }
+    const result = await storeImage(request,env,owner,id,{name,provider:'manual',createdAt:Date.now()});
+    if (!result.ok || !album) return result;
+    const saved = await result.json();
+    try { await addMember(env.IMAGE_BUCKET,owner,album,id,saved.key); }
+    catch { return json({...saved,warning:'บันทึกภาพแล้ว แต่เพิ่มเข้าอัลบั้มไม่สำเร็จ'},201); }
+    return json(saved,201);
+  }
   if (url.pathname === '/api/images' && request.method === 'GET') {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 60, 100));
     return json(await listObjects(env.IMAGE_BUCKET, owner, url.searchParams.get('cursor') || '', limit));
