@@ -44,7 +44,7 @@
     local.lock();revokeThumbs();revokeView();state.offlineOnly=false;state.localItems=[];state.signedIn=false;state.epoch++;state.generation++;state.loading=false;state.items=[];state.albums=[];state.album='';state.cursor=null;state.view='';state.member='';state.query='';state.files=[];state.action=null;state.storage=null;clearVideo();
     document.querySelectorAll('dialog[open]').forEach(d=>d.close());closeMenus();$('viewerImage').removeAttribute('src');$('viewerDownload').removeAttribute('href');$('viewerName').textContent='';$('viewerMeta').textContent='';$('viewerDetails').textContent='';
     for(const id of ['grid','albums','uploadAlbum','memberAlbum'])$(id).replaceChildren();
-    $('search').value='';$('files').value='';$('actionInput').value='';$('actionText').textContent='';$('actionTitle').textContent='';$('fileSummary').textContent='ยังไม่ได้เลือกไฟล์';message('uploadStatus');message('actionError');message('memberError');hidden('toast',true);hidden('appView',true);hidden('loginView',false);
+    $('search').value='';$('files').value='';$('actionInput').value='';$('actionText').textContent='';$('actionTitle').textContent='';$('fileSummary').textContent='ยังไม่ได้เลือกไฟล์';message('uploadStatus');message('actionError');message('memberError');hidden('toast',true);hidden('appView',true);hidden('loginView',false);window.dispatchEvent(new Event('vault-locked'));
   }
   async function api(path,options={}){
     const epoch=state.epoch;
@@ -107,7 +107,7 @@
     }catch(e){if(g===state.epoch)message('loginError',e.message);}
     finally{$('password').value='';$('loginButton').disabled=false;}
   };
-  function lockApp(){if(!state.signedIn)return;const online=!state.offlineOnly&&navigator.onLine;resetSession();if(online)fetch('/api/logout',{method:'POST',credentials:'same-origin',keepalive:true,cache:'no-store'}).catch(()=>{});}
+  function lockApp(){if(!state.signedIn&&!$('loginButton').disabled)return;const online=!state.offlineOnly&&navigator.onLine;resetSession();if(online)fetch('/api/logout',{method:'POST',credentials:'same-origin',keepalive:true,cache:'no-store'}).catch(()=>{});}
   $('logout').onclick=lockApp;$('reconnect').onclick=lockApp;
   $('refresh').onclick=async()=>{closeMenus();try{if(localView()){await readLocal();await load(true);}else{await loadAlbums();await load(true);await loadStorage();}}catch(e){if(state.signedIn)toast(e.message);}};
   $('clearLocal').onclick=()=>action({title:'ล้างคลังออฟไลน์ในเครื่อง?',text:'ลบสำเนาในอุปกรณ์นี้เท่านั้น ไม่ลบไฟล์บนคลาวด์',button:'ล้างข้อมูล',danger:true,run:async()=>{await local.clear();$('offlineLoginNote').textContent='ล้างแล้ว กรุณาเข้าสู่ระบบออนไลน์อีกครั้ง';}});
@@ -202,19 +202,19 @@
       hadController=true;
     });
     navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(reg=>{
-      const applyWhenLocked=()=>{if(!state.signedIn&&reg.waiting)reg.waiting.postMessage({type:'VAULT_ACTIVATE'});};
-      applyWhenLocked();reg.addEventListener('updatefound',()=>{const worker=reg.installing;worker?.addEventListener('statechange',()=>{if(worker.state==='installed')applyWhenLocked();});});reg.update().catch(()=>{});
+      const applyWhenLocked=()=>{if(!state.signedIn&&!$('loginButton').disabled&&reg.waiting)reg.waiting.postMessage({type:'VAULT_ACTIVATE'});};
+      window.addEventListener('vault-locked',applyWhenLocked);applyWhenLocked();reg.addEventListener('updatefound',()=>{const worker=reg.installing;worker?.addEventListener('statechange',()=>{if(worker.state==='installed')applyWhenLocked();});});reg.update().catch(()=>{});
     }).catch(()=>{});
   }
   $('files').addEventListener('click',()=>{pickerUntil=Date.now()+120000;});
   for(const type of ['change','cancel'])$('files').addEventListener(type,()=>{pickerUntil=Date.now()+1500;});
   document.addEventListener('visibilitychange',()=>{
     if(!standalone())return;
-    if(document.hidden){hiddenAt=Date.now();if(state.signedIn&&Date.now()>pickerUntil)lockApp();}
-    else if(state.signedIn&&hiddenAt&&Date.now()>pickerUntil)lockApp();
+    if(document.hidden){hiddenAt=Date.now();if((state.signedIn||$('loginButton').disabled)&&Date.now()>pickerUntil)lockApp();}
+    else if((state.signedIn||$('loginButton').disabled)&&hiddenAt&&Date.now()>pickerUntil)lockApp();
     if(!document.hidden)hiddenAt=0;
   });
-  window.addEventListener('vault-native-lock',()=>{if(state.signedIn)lockApp();});
+  window.addEventListener('vault-native-lock',()=>{resetSession();});
   window.addEventListener('pagehide',()=>{if(state.signedIn)lockApp();});
   window.addEventListener('offline',async()=>{if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;document.querySelectorAll('dialog[open]').forEach(d=>d.close());await readLocal().catch(()=>{});drawAlbums();await load(true);});
   window.addEventListener('online',()=>{if(state.signedIn){networkUI();if(!state.offlineOnly)$('refresh').click();}});

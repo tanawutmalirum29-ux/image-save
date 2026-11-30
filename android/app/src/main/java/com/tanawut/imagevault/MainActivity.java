@@ -17,8 +17,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.*;
-import java.net.URI;
-import java.util.Locale;
+import android.os.SystemClock;
 
 public final class MainActivity extends Activity {
     private static final int PICK=701;
@@ -27,28 +26,13 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private View cover;
     private String origin;
-    private boolean picking=false, reloadOnResume=false, mainError=false;
+    private boolean picking=false, reopen=false, mainError=false;
+    private long pickerStarted;
+    private int generation;
     private ValueCallback<Uri[]> picker;
     private SharedPreferences prefs;
 
-    static String normalizeOrigin(String input) {
-        try {
-            URI u=new URI(input.trim());
-            if(!"https".equalsIgnoreCase(u.getScheme()) || u.getHost()==null ||
-               u.getUserInfo()!=null || u.getQuery()!=null || u.getFragment()!=null ||
-               (u.getPort()!=-1 && u.getPort()!=443) ||
-               (u.getPath()!=null && !u.getPath().isEmpty() && !"/".equals(u.getPath()))) return null;
-            String host=u.getHost().toLowerCase(Locale.ROOT);
-            if(!host.contains(".") || host.endsWith(".") || !host.matches("[a-z0-9.-]+")) return null;
-            return "https://"+host;
-        } catch(Exception e){return null;}
-    }
-    private boolean allowed(Uri u) {
-        if(u==null || origin==null || u.getUserInfo()!=null ||
-           !"https".equalsIgnoreCase(u.getScheme()) || u.getHost()==null ||
-           (u.getPort()!=-1&&u.getPort()!=443)) return false;
-        return origin.equals("https://"+u.getHost().toLowerCase(Locale.ROOT));
-    }
+    private boolean allowed(Uri u){return u!=null&&OriginPolicy.allows(origin,u.toString());}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private TextView text(String value,int size){TextView t=new TextView(this);t.setText(value);t.setTextColor(Color.WHITE);t.setTextSize(size);return t;}
     @Override public void onCreate(Bundle saved) {
@@ -62,7 +46,7 @@ public final class MainActivity extends Activity {
             android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
             v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
         });
-        origin=normalizeOrigin(prefs.getString("origin",""));
+        origin=OriginPolicy.normalize(prefs.getString("origin",""));
         if(origin==null) showSetup();else openVault();
     }
     private void showSetup(){
@@ -71,7 +55,7 @@ public final class MainActivity extends Activity {
         box.addView(text("Image Vault",30));box.addView(text("ตั้งค่าที่อยู่คลังส่วนตัวครั้งแรก\nใช้ URL HTTPS ของ Cloudflare ที่คุณเป็นเจ้าของ",15));
         EditText url=new EditText(this);url.setSingleLine(true);url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);url.setHint("https://image-save.…workers.dev");url.setTextColor(Color.WHITE);box.addView(url);
         Button enter=new Button(this);enter.setText("เปิดคลัง");box.addView(enter);
-        enter.setOnClickListener(v->{String value=normalizeOrigin(url.getText().toString());if(value==null){url.setError("กรอก URL HTTPS แบบไม่มี path, query หรือ port");return;}origin=value;prefs.edit().putString("origin",origin).apply();openVault();});
+        enter.setOnClickListener(v->{String value=OriginPolicy.normalize(url.getText().toString());if(value==null){url.setError("กรอก URL HTTPS แบบไม่มี path, query หรือ port");return;}origin=value;prefs.edit().putString("origin",origin).apply();openVault();});
         root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
     private void openVault(){
@@ -84,11 +68,12 @@ public final class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString()+" ImageVaultAndroid/1");s.setSafeBrowsingEnabled(true);
         CookieManager cookies=CookieManager.getInstance();cookies.setAcceptCookie(true);cookies.setAcceptThirdPartyCookies(web,false);
         web.setWebViewClient(new WebViewClient(){
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){if(!allowed(req.getUrl()))return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",java.util.Collections.emptyMap(),new java.io.ByteArrayInputStream(new byte[0]));return null;}
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return !allowed(request.getUrl());}
             @Override public void onReceivedSslError(WebView v,SslErrorHandler h,SslError e){h.cancel();mainError=true;showError("การเชื่อมต่อไม่ปลอดภัย");}
             @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError err){if(req.isForMainFrame()){mainError=true;showError("เปิดคลังไม่ได้ · ตรวจสอบอินเทอร์เน็ต หรือเข้าออนไลน์ครั้งแรกก่อน");}}
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(!allowed(Uri.parse(url))){mainError=true;v.stopLoading();showError("ไม่อนุญาตให้ออกจากโดเมนคลัง");}}
-            @Override public void onPageFinished(WebView v,String url){if(!mainError&&!reloadOnResume&&allowed(Uri.parse(url)))hideCover();}
+            @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url)))hideCover();}
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams params){
@@ -97,7 +82,7 @@ public final class MainActivity extends Activity {
                 picker=callback;Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");
                 intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/png","image/jpeg","image/webp","video/mp4","video/webm","video/quicktime"});
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);picking=true;
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);picking=true;pickerStarted=SystemClock.elapsedRealtime();
                 try{startActivityForResult(intent,PICK);}catch(ActivityNotFoundException ex){picking=false;picker.onReceiveValue(null);picker=null;}
                 return true;
             }
@@ -118,24 +103,36 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this,"ไฟล์ Downloads ไม่ได้เข้ารหัสโดย Image Vault",Toast.LENGTH_LONG).show();
             }catch(Exception e){Toast.makeText(this,"ดาวน์โหลดไม่ได้บนอุปกรณ์นี้",Toast.LENGTH_SHORT).show();}
         });
-        loadHome();
+        showCover();
+        loadLockedHome();
     }
-    private void loadHome(){mainError=false;web.loadUrl(origin+"/");}
+    private void loadLockedHome(){
+        final WebView target=web;final int g=++generation;mainError=false;
+        CookieManager.getInstance().setCookie(origin,"image_vault_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",ok->{
+            if(target!=web||g!=generation||reopen||isFinishing())return;
+            if(!Boolean.TRUE.equals(ok)){showError("ล้างเซสชันเดิมไม่สำเร็จ กรุณาลองอีกครั้ง");return;}
+            CookieManager.getInstance().flush();target.loadUrl(origin+"/");
+        });
+    }
+    private void disposeWeb(){generation++;if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}}
+
     private void hideCover(){if(cover!=null){root.removeView(cover);cover=null;}}
     private void showCover(){hideCover();TextView t=text("Image Vault",22);t.setGravity(Gravity.CENTER);t.setBackgroundColor(BG);cover=t;root.addView(t,new FrameLayout.LayoutParams(-1,-1));}
     private void showError(String message){
         hideCover();LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER);box.setPadding(dp(24),dp(24),dp(24),dp(24));box.setBackgroundColor(BG);
         box.addView(text(message,16));Button retry=new Button(this);retry.setText("ลองอีกครั้ง");box.addView(retry);
-        retry.setOnClickListener(v->{showCover();loadHome();});
+        retry.setOnClickListener(v->{showCover();loadLockedHome();});
         cover=box;root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
-    @Override protected void onPause(){super.onPause();if(web!=null&&!picking){reloadOnResume=true;showCover();web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);web.onPause();}}
-    @Override protected void onResume(){super.onResume();if(web!=null){web.onResume();if(reloadOnResume&&!picking){reloadOnResume=false;loadHome();}}}
+    @Override protected void onPause(){super.onPause();if(web!=null){showCover();if(!picking){reopen=true;disposeWeb();}else web.onPause();}}
+    @Override protected void onResume(){super.onResume();if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
     @Override protected void onActivityResult(int request,int result,Intent data){
-        super.onActivityResult(request,result,data);if(request!=PICK)return;picking=false;
+        super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;
+        if(expired){if(picker!=null){picker.onReceiveValue(null);picker=null;}reopen=true;disposeWeb();return;}
+        hideCover();
         if(picker!=null){Uri[] uris=null;if(result==RESULT_OK&&data!=null){if(data.getClipData()!=null){uris=new Uri[data.getClipData().getItemCount()];for(int i=0;i<uris.length;i++)uris[i]=data.getClipData().getItemAt(i).getUri();}else if(data.getData()!=null)uris=new Uri[]{data.getData()};}
             if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())){uris=null;break;}picker.onReceiveValue(uris);picker=null;}
     }
     @Override public void onBackPressed(){if(web!=null){web.evaluateJavascript("if(document.querySelector('dialog[open]')){document.querySelector('dialog[open]').close()}else{window.dispatchEvent(new Event('vault-native-lock'))}",null);}else super.onBackPressed();}
-    @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}if(web!=null){root.removeView(web);web.destroy();web=null;}super.onDestroy();}
+    @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}disposeWeb();super.onDestroy();}
 }

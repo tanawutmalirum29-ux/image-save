@@ -15,7 +15,7 @@ test('PWA manifest and offline shell include install assets',()=>{
   }
 });
 test('service worker never handles private API or non-GET requests',()=>{
-  const listeners={};const context={self:{location:{origin:'https://vault.test'},addEventListener:(n,f)=>listeners[n]=f},URL,caches:{match:async()=>null},fetch:async()=>({ok:true})};
+  const listeners={};const context={self:{location:{origin:'https://vault.test'},addEventListener:(n,f)=>listeners[n]=f},URL,caches:{open:async()=>({match:async()=>null})},fetch:async()=>({ok:true})};
   vm.runInNewContext(read('sw.js'),context);
   const check=(url,method='GET',mode='cors')=>{let intercepted=false;listeners.fetch({request:{url,method,mode},respondWith:p=>{intercepted=true;void p;}});return intercepted;};
   assert.equal(check('https://vault.test/api/images/id/file'),false);
@@ -32,4 +32,12 @@ test('offline crypto and UI require explicit unlock',()=>{
   assert.match(app,/await local\.unlock\(password,false\)/);
   assert.doesNotMatch(app,/api\('\/api\/session'\)\.then\(enter\)/);
   assert.match(app,/local\.lock\(\);revokeThumbs\(\);revokeView\(\)/);
+});
+test('service worker selects its own versioned shell cache',async()=>{
+  const listeners={},opened=[],matched=[];
+  const ctx={self:{location:{origin:'https://vault.test'},addEventListener:(n,f)=>listeners[n]=f},URL,caches:{open:async name=>{opened.push(name);return {match:async path=>{matched.push(path);return 'shell-response';}};}},fetch:async()=>{throw Error('unexpected network');}};
+  vm.runInNewContext(read('sw.js'),ctx);
+  let promise;listeners.fetch({request:{url:'https://vault.test/app.js',method:'GET',mode:'cors'},respondWith:p=>{promise=p;}});
+  assert.equal(await promise,'shell-response');assert.deepEqual(matched,['/app.js']);assert.equal(opened.length,1);assert.match(opened[0],/^vault-shell-/);
+  let handled=false;listeners.fetch({request:{url:'https://vault.test/unknown',method:'GET',mode:'navigate'},respondWith:()=>{handled=true;}});assert.equal(handled,false);
 });
