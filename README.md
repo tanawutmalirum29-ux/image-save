@@ -75,3 +75,7 @@ Sign in to the existing private gallery. Use **＋ อัปโหลดภา�
 Use **＋ สร้างอัลบั้ม** to create an album, optionally select it before uploading, and use **＋ อัลบั้ม** on existing photos to add them to one or more albums. **นำออก** removes only the selected album membership. Deleting an album preserves originals; albums with over 1,000 membership entries must be reduced before deletion. **ลบถาวร** deletes the underlying image. Stale membership records for deleted images are ignored on listing. Albums and membership records are scoped to the same configured viewer owner (VAULT_DEFAULT_LOGIN) as existing images; no public R2 access or new secrets are needed. Album list pagination uses R2 cursors and gallery search/counts cover loaded items only.
 
 Existing internal AI service endpoints and image object keys are retained. Redeploy the Worker to make the new interface available. Run `npm test` before deploying.
+
+## Gallery interface
+
+The gallery uses a responsive photo-first grid. Tap a photo to open its full-frame viewer, with download and album actions; permanent deletion and removal are in the photo's overflow menu. The album overflow menu holds rename/delete, and the top overflow menu holds refresh/logout. The upload dialog accepts multi-select and desktop drag/drop. Dialogs are styled in `public/style.css` rather than using browser alert, confirm or prompt. The operating-system file picker remains necessary for local file selection. The existing authentication, storage and service APIs are unchanged.

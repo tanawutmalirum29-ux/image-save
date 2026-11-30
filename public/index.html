@@ -1,38 +1,74 @@
 <!doctype html>
 <html lang="th">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#0b1220">
-  <title>Image Vault · คลังภาพถาวร</title>
-  <style>
-    :root{color-scheme:dark;--bg:#0b1220;--panel:#121d2e;--line:#283951;--muted:#9aa9bd;--text:#edf3fb;--accent:#83b8ff;--danger:#ff8b8b}
-    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-    button,input{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:#1a2a40;color:var(--text);border-radius:10px;padding:9px 13px}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:wait}
-    .wrap{max-width:1400px;margin:auto;padding:22px clamp(12px,3vw,34px) 50px}.top{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:20px}.brand{flex:1;min-width:220px}.brand h1{font-size:24px;margin:0}.brand p{margin:3px 0 0;color:var(--muted);font-size:13px}.actions{display:flex;gap:8px;align-items:center}.search{width:min(340px,100%);padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text)}
-    .stats{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 18px}.stat{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:9px 13px;color:var(--muted);font-size:13px}.stat b{color:var(--text);margin-right:5px}
-    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:14px}.card{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:14px;overflow:hidden}.thumb{width:100%;aspect-ratio:4/3;display:block;object-fit:contain;background:#080d16;cursor:zoom-in}.info{padding:10px 11px}.name{font-weight:650;overflow-wrap:anywhere}.meta{font-size:12px;color:var(--muted);margin-top:4px;display:flex;gap:6px;flex-wrap:wrap}.prompt{font-size:12px;color:#c1cede;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.card-actions{display:flex;gap:7px;padding:0 11px 11px}.card-actions a{flex:1;text-decoration:none}.card-actions a button{width:100%}.delete{color:var(--danger)}
-    .empty,.status{padding:38px 16px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:14px}.hidden{display:none!important}.login{min-height:100dvh;display:grid;place-items:center;padding:20px}.login form{width:min(100%,380px);background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;display:grid;gap:12px}.login h1{margin:0}.login p{margin:0;color:var(--muted);font-size:13px}.login input{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:#0b1423;color:var(--text)}.error{color:var(--danger);min-height:20px;font-size:13px}
-    .viewer{position:fixed;inset:0;background:#02050beF;display:none;align-items:center;justify-content:center;padding:24px;z-index:5}.viewer.on{display:flex}.viewer img{max-width:96vw;max-height:90dvh;object-fit:contain}.viewer button{position:absolute;top:16px;right:16px}
-    @media(max-width:600px){.wrap{padding-top:14px}.top{align-items:stretch}.actions{width:100%}.search{flex:1;min-width:0}.brand h1{font-size:21px}}
-  
-    .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.primary{background:#75adff;color:#081425;font-weight:700;border-color:#75adff}.albums{display:flex;gap:8px;overflow-x:auto;padding:4px 0 10px;scrollbar-width:thin}.albums button{white-space:nowrap}.albums button[aria-pressed="true"]{background:#243d60;border-color:var(--accent);color:#d9eaff}.upload-panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:16px}.upload-panel label{display:block;margin:8px 0}.upload-panel input,.upload-panel select,dialog select{max-width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px}progress{width:100%;accent-color:var(--accent)}.upload-status{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);font-size:13px}.card-actions{flex-wrap:wrap}.card-actions button{flex:1;white-space:nowrap;font-size:12px}.card-actions a button{width:100%}dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:14px;width:min(92vw,420px);padding:20px}dialog::backdrop{background:#000a}dialog select{width:100%}dialog h2{margin-top:0}.viewer button{z-index:1}.grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr))}@media(max-width:600px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.card-actions{padding:0 7px 7px;gap:4px}.card-actions button{padding:7px 5px;font-size:11px}.info{padding:7px}.thumb{aspect-ratio:1}.toolbar button{flex:1}.upload-panel{padding:10px}}
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111317">
+<title>Image Vault · คลังภาพส่วนตัว</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
-  <section class="login" id="loginView">
-    <form id="loginForm"><h1>🗄 Image Vault</h1><p>เข้าสู่ระบบเพื่อดูคลังภาพถาวรของคุณ</p><input id="password" type="password" autocomplete="current-password" placeholder="รหัสผ่านคลังภาพ" required><div class="error" id="loginError"></div><button id="loginButton" type="submit">เข้าสู่ระบบ</button></form>
-  </section>
-  <main class="wrap hidden" id="appView">
-    <header class="top"><div class="brand"><h1>🗄 Image Vault</h1><p>คลังภาพถาวร · เก็บแยกจากพื้นที่ทำงานของ AI</p></div><div class="actions"><input class="search" id="search" type="search" placeholder="ค้นหาชื่อภาพ / Prompt / Model"><button id="refresh">รีเฟรช</button><button id="logout">ออกจากระบบ</button></div></header>
-    <div class="toolbar"><button id="toggleUpload" class="primary" aria-expanded="false">＋ อัปโหลดภาพ</button><button id="newAlbum">＋ สร้างอัลบั้ม</button><button id="renameAlbum" class="hidden">เปลี่ยนชื่อ</button><button id="deleteAlbum" class="hidden delete">ลบอัลบั้ม</button></div>
-    <section id="uploadPanel" class="upload-panel hidden"><form id="uploadForm"><label for="files">เลือกภาพจากเครื่อง (PNG, JPEG, WebP · สูงสุด 50 MB ต่อภาพ)</label><input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple required><label for="uploadAlbum">บันทึกเข้าอัลบั้ม</label><select id="uploadAlbum"></select><div class="toolbar"><button class="primary" id="uploadButton" type="submit">เริ่มอัปโหลด</button><button id="cancelUpload" type="button">ปิด</button></div><progress id="uploadProgress" value="0" max="1" class="hidden"></progress><div id="uploadStatus" class="upload-status" role="status" aria-live="polite"></div></form></section>
-    <nav class="albums" id="albums" aria-label="อัลบั้ม"></nav>
-    <div class="stats"><div class="stat"><b id="count">0</b> ภาพที่โหลดแล้ว</div><div class="stat"><b id="bytes">0 B</b> ขนาดที่โหลดแล้ว</div></div>
-    <div class="status" id="status">กำลังโหลดคลังภาพ…</div><section class="grid" id="grid"></section><div class="empty hidden" id="empty">ยังไม่มีภาพที่เก็บถาวร</div><div style="text-align:center;margin:20px"><button id="more" class="hidden">โหลดเพิ่มเติม</button></div>
-  </main>
-  <dialog id="albumDialog"><form id="memberForm"><h2>เพิ่มภาพเข้าอัลบั้ม</h2><label for="memberAlbum">เลือกอัลบั้ม</label><select id="memberAlbum" required></select><div class="toolbar"><button class="primary" type="submit" id="memberSave">เพิ่มภาพ</button><button type="button" id="memberCancel">ยกเลิก</button></div></form></dialog>
-  <div class="viewer" id="viewer"><button id="closeViewer">ปิด ✕</button><img id="viewerImage" alt="ภาพตัวอย่าง"></div>
-  <script src="/app.js" defer></script>
-</body>
-</html>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="i-vault" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="10" r="2"/><path d="m3 17 5-5 4 4 4-5 5 5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></symbol>
+</svg>
+<section id="loginView" class="login">
+<form id="loginForm" class="login-card">
+<div class="brandmark"><svg><use href="#i-vault"/></svg></div>
+<div class="eyebrow">PRIVATE COLLECTION</div><h1>Image Vault</h1><p>พื้นที่เก็บภาพส่วนตัวของคุณ</p>
+<label for="password">รหัสผ่าน</label>
+<input id="password" type="password" required autocomplete="current-password" placeholder="กรอกรหัสผ่าน">
+<div id="loginError" class="error hidden" role="alert"></div>
+<button id="loginButton" type="submit" class="primary">เข้าสู่ระบบ</button>
+<div class="private-note"><svg><use href="#i-lock"/></svg> คลังภาพส่วนตัว · ต้องเข้าสู่ระบบ</div>
+</form>
+</section>
+<div id="appView" class="hidden">
+<header class="top"><div class="top-inner">
+<div class="brand"><span class="brandmark small"><svg><use href="#i-vault"/></svg></span><span>Image Vault<small>PRIVATE LIBRARY</small></span></div>
+<div class="top-actions"><button id="toggleUpload" class="primary"><svg><use href="#i-plus"/></svg><span>อัปโหลด</span></button>
+<details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ออกจากระบบ</button></div></details></div>
+</div></header>
+<main class="wrap">
+<div class="heading"><div><div class="eyebrow">YOUR COLLECTION</div><h1 id="collectionTitle">ภาพทั้งหมด</h1><div class="stats"><span id="count">0</span> ภาพที่โหลดแล้ว <span aria-hidden="true">·</span> <span id="bytes">0 B</span></div></div>
+<details class="menu hidden" id="albumMenu"><summary class="icon-button" aria-label="จัดการอัลบั้ม"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="renameAlbum">เปลี่ยนชื่ออัลบั้ม</button><button id="deleteAlbum" class="danger">ลบอัลบั้ม</button></div></details></div>
+<div class="filterbar"><nav class="albums" id="albums" aria-label="อัลบั้ม"></nav><button id="quickAlbum" class="icon-button subtle" aria-label="สร้างอัลบั้ม" title="สร้างอัลบั้ม"><svg><use href="#i-plus"/></svg></button><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="ค้นหาภาพ" aria-label="ค้นหาภาพที่โหลดแล้ว"></label></div>
+<div id="status" class="status" role="status">กำลังโหลดคลังภาพ…</div>
+<section id="grid" class="grid" aria-label="ภาพในคลัง"></section>
+<div id="empty" class="empty hidden"><span class="empty-icon"><svg><use href="#i-vault"/></svg></span><h2 id="emptyTitle">ยังไม่มีภาพ</h2><p id="emptyText">เริ่มจัดเก็บภาพในคลังของคุณ</p><button id="emptyUpload" class="primary">อัปโหลดภาพ</button></div>
+<div class="more-row"><button id="more" class="hidden">โหลดเพิ่มเติม</button></div>
+</main></div>
+<dialog id="actionDialog" class="sheet" aria-labelledby="actionTitle"><form id="actionForm">
+<div class="dialog-head"><h2 id="actionTitle"></h2><button type="button" class="icon-button" data-close="actionDialog" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
+<p id="actionText" class="muted"></p><div id="actionField" class="hidden"><label for="actionInput">ชื่ออัลบั้ม</label><input id="actionInput" maxlength="80" autocomplete="off" placeholder="เช่น ภาพส่วนตัว"></div>
+<div id="actionError" class="error hidden" role="alert"></div><footer class="dialog-actions"><button type="button" data-close="actionDialog">ยกเลิก</button><button id="actionSubmit" class="primary" type="submit">บันทึก</button></footer>
+</form></dialog>
+<dialog id="uploadPanel" class="sheet" aria-labelledby="uploadTitle"><form id="uploadForm">
+<div class="dialog-head"><div><h2 id="uploadTitle">อัปโหลดภาพ</h2><p class="muted">เก็บภาพต้นฉบับในคลังส่วนตัว</p></div><button class="icon-button" id="cancelUpload" type="button" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
+<label class="dropzone" for="files" id="dropzone"><svg><use href="#i-upload"/></svg><strong>เลือกภาพจากเครื่อง</strong><span>หรือลากไฟล์มาวางที่นี่</span><small>PNG, JPEG, WebP · ไม่เกิน 50 MB ต่อภาพ</small><input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
+<div id="fileSummary" class="muted file-summary">ยังไม่ได้เลือกภาพ</div>
+<label for="uploadAlbum">บันทึกเข้าอัลบั้ม</label><select id="uploadAlbum"></select>
+<progress id="uploadProgress" value="0" max="1" class="hidden"></progress><div id="uploadStatus" class="upload-status hidden" role="status" aria-live="polite"></div>
+<footer class="dialog-actions"><button id="uploadButton" type="submit" class="primary" disabled>อัปโหลดภาพ</button></footer>
+</form></dialog>
+<dialog id="albumDialog" class="sheet" aria-labelledby="memberTitle"><form id="memberForm">
+<div class="dialog-head"><h2 id="memberTitle">เพิ่มเข้าอัลบั้ม</h2><button type="button" id="memberCancel" class="icon-button" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div><p class="muted">ภาพต้นฉบับจะไม่ถูกทำสำเนา</p>
+<label for="memberAlbum">เลือกอัลบั้ม</label><select id="memberAlbum" required></select><div id="memberError" class="error hidden" role="alert"></div>
+<footer class="dialog-actions"><button type="submit" id="memberSave" class="primary">เพิ่มภาพ</button></footer></form></dialog>
+<dialog id="viewer" class="viewer" aria-labelledby="viewerName"><div class="viewer-shell">
+<header class="viewer-top"><div class="viewer-heading"><h2 id="viewerName"></h2><span id="viewerMeta" class="muted"></span></div><button class="icon-button" id="closeViewer" aria-label="ปิดภาพ"><svg><use href="#i-close"/></svg></button></header>
+<div class="image-stage"><button id="prevImage" class="icon-button nav-prev" aria-label="ภาพก่อนหน้า"><svg><use href="#i-prev"/></svg></button><img id="viewerImage" alt=""><button id="nextImage" class="icon-button nav-next" aria-label="ภาพถัดไป"><svg><use href="#i-next"/></svg></button></div>
+<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg>ดาวน์โหลด</a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
+</div></dialog>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"><span id="toastText"></span><button id="toastClose" class="icon-button" aria-label="ปิดข้อความ"><svg><use href="#i-close"/></svg></button></div>
+</body></html>
