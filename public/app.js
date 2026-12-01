@@ -77,9 +77,13 @@
     state.albums=items.sort((a,b)=>a.name.localeCompare(b.name,'th'));if(state.album&&state.album!==localAlbum&&!items.some(a=>a.id===state.album))state.album='';drawAlbums();
   }
   const shown=()=>state.items.filter(x=>[x.name,x.prompt,x.model,x.provider].join(' ').toLowerCase().includes(state.query.toLowerCase()));
+  $('grid').addEventListener('error', event => {
+    const image = event.target;
+    if (image.matches?.('img[src$="/thumbnail"]')) image.hidden = true;
+  }, true);
   function draw(){
     revokeThumbs();const items=shown();$('count').textContent=state.items.length.toLocaleString('th-TH');$('bytes').textContent=fmtBytes(state.items.reduce((n,x)=>n+(Number(x.sizeBytes)||0),0));
-    $('grid').innerHTML=items.map(x=>video(x)?'<button type="button" class="photo video" data-view="'+esc(x.id)+'" aria-label="เล่น '+esc(x.name)+'"><span class="video-tile"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span class="photo-name">'+esc(x.name)+'</span><span class="video-label">วิดีโอ</span></button>':'<button type="button" class="photo" data-view="'+esc(x.id)+'" aria-label="เปิด '+esc(x.name)+'"><img loading="lazy" decoding="async" '+(localView()?'data-local-thumb="'+esc(x.id)+'" data-mime="'+esc(x.mime)+'"':'src="'+imgURL(x.id)+'/file"')+' alt="'+esc(x.name)+'"><span class="photo-name">'+esc(x.name)+'</span></button>').join('');
+    $('grid').innerHTML=items.map(x=>video(x)?'<button type="button" class="photo video" data-view="'+esc(x.id)+'" aria-label="เล่น '+esc(x.name)+'"><span class="video-tile"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span class="photo-name">'+esc(x.name)+'</span><span class="video-label">วิดีโอ</span></button>':'<button type="button" class="photo" data-view="'+esc(x.id)+'" aria-label="เปิด '+esc(x.name)+'"><img loading="lazy" decoding="async" '+(localView()?'data-local-thumb="'+esc(x.id)+'" data-mime="'+esc(x.mime)+'"':'src="'+imgURL(x.id)+'/thumbnail"')+' alt="'+esc(x.name)+'"><span class="photo-name">'+esc(x.name)+'</span></button>').join('');
     hidden('empty',state.loading||items.length>0);$('emptyTitle').textContent=state.query?'ไม่พบภาพที่ค้นหา':'ยังไม่มีภาพ';$('emptyText').textContent=state.cursor?'ลองโหลดภาพเพิ่มเติม':state.query?'ลองเปลี่ยนคำค้นหา':'เพิ่มภาพเข้าในคลังของคุณ';hidden('emptyUpload',!!state.query||!!state.cursor||localView()||!navigator.onLine);mountThumbs();
     hidden('more',!state.cursor);$('more').disabled=state.loading;
   }
