@@ -13,79 +13,120 @@ import java.util.concurrent.*;
 
 public final class BackgroundUpload extends Service {
     private static final String CHANNEL="vault_upload";
-    private static final int ID=817;
+    private static final int ID=817, CHUNK=1024*1024;
     static volatile boolean running=false;
+    private static volatile BackgroundUpload instance;
+    private static volatile Job[] jobs=new Job[0];
+    static final class Job {
+        final Uri uri;final JSONObject ticket;final String name;final long size;
+        volatile long sent;volatile String status="รออัปโหลด";volatile boolean paused,removed,finished,failed,finalizing;
+        volatile long retryAt;
+        Job(Uri u,JSONObject t)throws JSONException{uri=u;ticket=t;name=t.optString("name","ไฟล์");size=t.getLong("size");}
+        int percent(){return size>0?(int)Math.min(100,sent*100/size):0;}
+        boolean terminal(){return finished||failed;}
+    }
+    static Job[] snapshot(){return jobs.clone();}
+    static void pause(Job j,boolean value){if(j.terminal()||j.finalizing||j.removed)return;j.paused=value;j.retryAt=0;j.status=value?"พัก":"รออัปโหลด";BackgroundUpload s=instance;if(s!=null&&value&&s.current==j)s.disconnect();}
+    static void remove(Job j){if(j.terminal()||j.finalizing)return;j.removed=true;j.paused=false;j.retryAt=0;j.status="กำลังยกเลิก";BackgroundUpload s=instance;if(s!=null&&s.current==j)s.disconnect();}
+    static void cancelAll(){for(Job j:jobs)remove(j);}
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private volatile boolean cancelled;
+    private volatile boolean stopping;
+    private volatile Job current;
     private volatile HttpsURLConnection active;
     private PowerManager.WakeLock wake;
     private NotificationManager notifications;
-    @Override public void onCreate(){
-        super.onCreate();
-        notifications=getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"Image Vault uploads",NotificationManager.IMPORTANCE_LOW));
-    }
-    private void notifySafe(int id,Notification n){
-        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
-        notifications.notify(id,n);
-    }
+    @Override public void onCreate(){super.onCreate();instance=this;notifications=getSystemService(NotificationManager.class);notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"Image Vault uploads",NotificationManager.IMPORTANCE_LOW));}
+    private void notifySafe(int id,Notification n){if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return;notifications.notify(id,n);}
     private Notification notice(String text,int done,int total,boolean ongoing){
-        Notification.Builder b=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Image Vault").setContentText(text).setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(ongoing).setOnlyAlertOnce(true);
-        if(ongoing){
-            PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,BackgroundUpload.class).setAction("cancel"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-            b.addAction(new Notification.Action.Builder(null,"ยกเลิก",stop).build()).setProgress(total,done,total==0);
-        }
+        Notification.Builder b=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("Image Vault").setContentText(text).setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(ongoing).setOnlyAlertOnce(true);
+        b.setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
+        if(ongoing){PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,BackgroundUpload.class).setAction("cancel"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);b.addAction(new Notification.Action.Builder(null,"ยกเลิกทั้งหมด",stop).build()).setProgress(total,done,total==0);}
         return b.build();
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
-        if(intent!=null&&"cancel".equals(intent.getAction())){cancel();return START_NOT_STICKY;}
+        if(intent!=null&&"cancel".equals(intent.getAction())){cancelAll();if(!running)stopSelf();return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
-        running=true;cancelled=false;
-        Notification initial=notice("กำลังเตรียมอัปโหลด",0,0,true);
-        if(Build.VERSION.SDK_INT>=29)startForeground(ID,initial,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);else startForeground(ID,initial);
+        running=true;stopping=false;Notification n=notice("กำลังเตรียมอัปโหลด",0,0,true);
+        if(Build.VERSION.SDK_INT>=29)startForeground(ID,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);else startForeground(ID,n);
         if(intent==null){stopSelf();return START_NOT_STICKY;}
         PowerManager pm=getSystemService(PowerManager.class);wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"ImageVault:upload");wake.acquire(7200000L);
         worker.execute(()->runBatch(intent));return START_NOT_STICKY;
     }
+    private void update(){
+        long done=0,total=0;int ok=0,removed=0;
+        for(Job j:jobs){if(j.removed){removed++;continue;}total+=j.size;done+=j.sent;if(j.finished)ok++;}
+        int pct=total==0?0:(int)Math.min(100,done*100/total);
+        notifySafe(ID,notice("สำเร็จ "+ok+" · ยกเลิก "+removed+" · "+pct+"%",pct,100,true));
+    }
     private void runBatch(Intent intent){
-        int ok=0,total=0,failed=0;
         try{
             String origin=OriginPolicy.normalize(intent.getStringExtra("origin"));
             if(origin==null||!origin.equals(getSharedPreferences("vault-config",MODE_PRIVATE).getString("origin","")))throw new IOException("Invalid origin");
-            JSONArray tickets=new JSONArray(intent.getStringExtra("tickets"));ClipData clip=intent.getClipData();total=tickets.length();
+            JSONArray tickets=new JSONArray(intent.getStringExtra("tickets"));ClipData clip=intent.getClipData();int total=tickets.length();
             if(clip==null||total!=clip.getItemCount()||total<1||total>30)throw new IOException("Invalid selection");
-            for(int i=0;i<total&&!cancelled;i++){
-                try{JSONObject ticket=tickets.getJSONObject(i);Uri uri=clip.getItemAt(i).getUri();if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Invalid URI");
-                    if(upload(origin,uri,ticket))ok++;else failed++;
-                }catch(Exception ignored){failed++;}
-                if(!cancelled)notifySafe(ID,notice("อัปโหลด "+ok+" สำเร็จ · "+failed+" ไม่สำเร็จ",i+1,total,true));
+            Job[] list=new Job[total];for(int i=0;i<total;i++){Uri uri=clip.getItemAt(i).getUri();if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Invalid URI");list[i]=new Job(uri,tickets.getJSONObject(i));}jobs=list;
+            long deadline=SystemClock.elapsedRealtime()+7100000L;
+            while(!stopping&&SystemClock.elapsedRealtime()<deadline){
+                boolean pending=false,worked=false;
+                for(Job j:list){
+                    if(stopping)break;if(j.terminal())continue;pending=true;
+                    if(j.paused||j.retryAt>SystemClock.elapsedRealtime())continue;
+                    worked=true;current=j;
+                    try{
+                        if(j.removed){JSONObject result=call(origin,j,"cancel",-1,null);if(result.optBoolean("completed")){j.removed=false;finish(j);}else{j.failed=true;j.status="ยกเลิกแล้ว";}}
+                        else process(origin,j);
+                    }catch(Permanent ex){j.failed=true;j.status=j.removed?"ยกเลิกแล้ว (รอล้างส่วนชั่วคราว)":"ไม่สำเร็จ · HTTP "+ex.code;}
+                    catch(Exception ex){if(!j.paused&&!j.removed){j.status="รอการเชื่อมต่อ · จะลองใหม่";j.retryAt=SystemClock.elapsedRealtime()+5000;}else if(j.removed){j.status="รอยกเลิกเมื่อเชื่อมต่อ";j.retryAt=SystemClock.elapsedRealtime()+5000;}}
+                    finally{current=null;j.finalizing=false;update();}
+                }
+                if(!pending)break;if(!worked)SystemClock.sleep(750);
             }
-        }catch(Exception ignored){failed++;}
-        finally{
-            final String summary=cancelled?"ยกเลิกอัปโหลด · สำเร็จ "+ok:"อัปโหลดสำเร็จ "+ok+"/"+total+" · ไม่สำเร็จ "+failed;
-            new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);if(!cancelled)notifySafe(ID+1,notice(summary,0,0,false));stopSelf();});
-        }
+            for(Job j:list)if(!j.terminal()){j.failed=true;j.status=j.removed?"ยกเลิกแล้ว (รอล้างส่วนชั่วคราว)":"หมดเวลางานอัปโหลด";}
+        }catch(Exception ignored){}
+        finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0;for(Job j:jobs)if(j.finished)ok++;notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length,0,0,false));stopSelf();});}
     }
-    private boolean upload(String origin,Uri uri,JSONObject t)throws Exception{
-        long size=t.getLong("size");String mime=t.getString("mime"),ticket=t.getString("ticket");
-        if(size<1||size>50L*1024*1024||!mime.matches("image/(png|jpeg|webp)|video/(mp4|webm|quicktime)")||ticket.length()>2048)return false;
-        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/api/background-upload").openConnection();
-        active=c;
-        try{
-            c.setInstanceFollowRedirects(false);c.setConnectTimeout(20000);c.setReadTimeout(120000);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(size);c.setRequestProperty("Content-Type",mime);c.setRequestProperty("X-Vault-Upload-Ticket",ticket);
-            try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=c.getOutputStream()){
-                if(in==null)throw new IOException("Cannot open file");
-                byte[] buf=new byte[65536];long sent=0;int n;
-                while((n=in.read(buf))!=-1){if(cancelled||sent+n>size)throw new IOException("Cancelled or size mismatch");out.write(buf,0,n);sent+=n;}
-                if(sent!=size)throw new IOException("Size mismatch");
+    private void process(String origin,Job j)throws Exception{
+        if(j.size<1||j.size>50L*1024*1024)throw new Permanent(400);
+        JSONObject status=call(origin,j,"status",-1,null);
+        if(status.optBoolean("completed")){finish(j);return;}
+        int next=status.getInt("next"),count=(int)((j.size+CHUNK-1)/CHUNK);
+        if(next<0||next>count)throw new Permanent(400);
+        j.sent=Math.min(j.size,(long)next*CHUNK);j.status="กำลังอัปโหลด";update();
+        try(InputStream in=getContentResolver().openInputStream(j.uri)){
+            if(in==null)throw new Permanent(400);
+            long skip=j.sent;while(skip>0){long n=in.skip(skip);if(n<=0){if(in.read()==-1)throw new Permanent(400);n=1;}skip-=n;}
+            while(next<count&&!stopping&&!j.paused&&!j.removed){
+                int len=(int)Math.min(CHUNK,j.size-(long)next*CHUNK);byte[] bytes=new byte[len];int at=0;
+                while(at<len){int n=in.read(bytes,at,len-at);if(n<0)throw new Permanent(400);at+=n;}
+                if(j.paused||j.removed||stopping)return;
+                JSONObject result=call(origin,j,"part",next,bytes);int confirmed=result.getInt("next");
+                if(confirmed!=next+1)throw new IOException("Unexpected confirmation");next=confirmed;j.sent=Math.min(j.size,(long)next*CHUNK);update();
             }
-            int status=c.getResponseCode();return status==201;
+        }
+        if(stopping||j.paused||j.removed)return;
+        j.finalizing=true;j.status="กำลังบันทึก";JSONObject result=call(origin,j,"finish",-1,null);
+        if(!result.optBoolean("completed"))throw new IOException("Not finalized");finish(j);
+    }
+    private void finish(Job j){j.sent=j.size;j.finished=true;j.status="บันทึกแล้ว";}
+    private static final class Permanent extends IOException{final int code;Permanent(int c){code=c;}}
+    private JSONObject call(String origin,Job j,String action,int index,byte[] bytes)throws Exception{
+        if(stopping)throw new IOException("Stopped");
+        String path="/api/background-upload-chunks?action="+action+(index>=0?"&index="+index:"");
+        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+path).openConnection();active=c;
+        try{
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(45000);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(bytes==null?0:bytes.length);c.setRequestProperty("Content-Type","application/octet-stream");c.setRequestProperty("X-Vault-Upload-Ticket",j.ticket.getString("ticket"));
+            if(!action.equals("cancel")&&(j.paused||j.removed))throw new IOException("Paused");
+            try(OutputStream out=c.getOutputStream()){if(bytes!=null){for(int p=0;p<bytes.length;p+=65536){if(stopping||j.paused||j.removed)throw new IOException("Paused");out.write(bytes,p,Math.min(65536,bytes.length-p));}}}
+            int code=c.getResponseCode();InputStream stream=code>=400?c.getErrorStream():c.getInputStream();String body="";
+            if(stream!=null)try(InputStream in=stream;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){if(out.size()+n>65536)throw new IOException("Response too large");out.write(buf,0,n);}body=out.toString("UTF-8");}
+            if(code>=200&&code<300)return new JSONObject(body);
+            if(code==409&&action.equals("cancel")){JSONObject result=new JSONObject(body);if(result.optBoolean("completed"))return result;}
+            if(code==409||code==408||code==429||code>=500&&code!=507)throw new IOException("Retry");
+            throw new Permanent(code);
         }finally{active=null;c.disconnect();}
     }
-    private void cancel(){cancelled=true;HttpsURLConnection c=active;if(c!=null)workerCancel(c);stopSelf();}
-    private void workerCancel(HttpsURLConnection c){new Thread(c::disconnect,"vault-cancel").start();}
-    @Override public void onTimeout(int startId,int fgsType){cancel();}
-    @Override public void onDestroy(){cancelled=true;HttpsURLConnection c=active;if(c!=null)workerCancel(c);worker.shutdownNow();if(wake!=null&&wake.isHeld())wake.release();running=false;super.onDestroy();}
+    private void disconnect(){HttpsURLConnection c=active;if(c!=null)new Thread(c::disconnect,"vault-cancel").start();}
+    @Override public void onTimeout(int startId,int fgsType){stopping=true;disconnect();stopSelf();}
+    @Override public void onDestroy(){stopping=true;disconnect();worker.shutdownNow();if(wake!=null&&wake.isHeld())wake.release();running=false;instance=null;jobs=new Job[0];super.onDestroy();}
     @Override public IBinder onBind(Intent intent){return null;}
 }

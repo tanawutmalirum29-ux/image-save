@@ -154,7 +154,7 @@
   function setFiles(files){state.files=[...files];$('fileSummary').textContent=state.files.length?state.files.length+' ไฟล์ · '+fmtBytes(state.files.reduce((n,f)=>n+f.size,0))+'\n'+state.files.slice(0,4).map(f=>f.name).join('\n')+(state.files.length>4?'\nและอีก '+(state.files.length-4)+' ไฟล์':''):'ยังไม่ได้เลือกไฟล์';$('uploadButton').disabled=!state.files.length||state.uploading;$('backgroundUpload').disabled=!state.files.length||state.uploading||!window.VaultUpload;}
   function openUpload(){if(state.offlineOnly||!navigator.onLine)return;if(!state.uploading){$('files').value='';setFiles([]);selectOptions($('uploadAlbum'),true,state.album);hidden('uploadProgress',true);message('uploadStatus');}openDialog('uploadPanel');}
   $('toggleUpload').onclick=openUpload;$('emptyUpload').onclick=openUpload;$('files').onchange=()=>setFiles($('files').files);
-  hidden('backgroundUpload',!window.VaultUpload);hidden('backgroundHint',!window.VaultUpload);
+  hidden('backgroundUpload',!window.VaultUpload);hidden('backgroundHint',!window.VaultUpload);hidden('uploadQueue',!window.VaultUpload);$('uploadQueue').onclick=()=>{if(!state.uploading)window.VaultUpload.postMessage(JSON.stringify({queue:true}));};
   $('backgroundUpload').onclick=async()=>{
     if(!window.VaultUpload||state.uploading||!state.files.length)return;
     const epoch=state.epoch;state.uploading=true;$('backgroundUpload').disabled=true;$('uploadButton').disabled=true;
@@ -165,9 +165,9 @@
       await new Promise((resolve,reject)=>{
         const channel=window.VaultUpload,timer=setTimeout(()=>{channel.onmessage=null;reject(Error('ระบบอัปโหลดไม่ตอบสนอง'));},15000);
         channel.onmessage=e=>{clearTimeout(timer);channel.onmessage=null;try{const r=JSON.parse(e.data);r.ok?resolve():reject(Error(r.error||'เริ่มอัปโหลดไม่ได้'));}catch(err){reject(err);}};
-        channel.postMessage(JSON.stringify({tickets:data.tickets}));
+        channel.postMessage(JSON.stringify({tickets:data.tickets.map((t,i)=>({...t,name:files[i].name}))}));
       });
-      if(epoch===state.epoch){$('files').value='';setFiles([]);closeDialog('uploadPanel');toast('เริ่มอัปโหลดเบื้องหลังแล้ว · ดูสถานะในการแจ้งเตือน');}
+      if(epoch===state.epoch){$('files').value='';setFiles([]);closeDialog('uploadPanel');toast('เริ่มอัปโหลดเบื้องหลังแล้ว · เปิดเมนูอัปโหลดเพื่อจัดการคิว');}
     }catch(e){if(epoch===state.epoch)message('uploadStatus',e.message);}
     finally{state.uploading=false;$('backgroundUpload').disabled=!state.files.length;$('uploadButton').disabled=!state.files.length;}
   };

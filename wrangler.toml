@@ -28,3 +28,6 @@ class_name = "VaultAuth"
 [[migrations]]
 tag = "auth-v2"
 new_sqlite_classes = ["VaultAuth"]
+
+[triggers]
+crons = ["17 * * * *"]

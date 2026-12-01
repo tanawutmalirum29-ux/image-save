@@ -124,13 +124,15 @@ public final class MainActivity extends Activity {
                 try{
                     String raw=message.getData();if(raw==null||raw.length()>100000)throw new IllegalArgumentException("ข้อมูลไม่ถูกต้อง");
                     JSONObject msg=new JSONObject(raw);
-                    if(msg.optBoolean("cancel")){stopService(new Intent(this,BackgroundUpload.class));reply.postMessage("{\"ok\":true}");return;}
+                    if(msg.optBoolean("cancel")){BackgroundUpload.cancelAll();reply.postMessage("{\"ok\":true}");return;}
+                    if(msg.optBoolean("queue")){showUploadQueue();reply.postMessage("{\"ok\":true}");return;}
                     org.json.JSONArray tickets=msg.getJSONArray("tickets");
                     if(uploadSelection==null||tickets.length()!=uploadSelection.length||tickets.length()==0||tickets.length()>30)throw new IllegalArgumentException("กรุณาเลือกไฟล์จากเครื่องใหม่");
                     if(BackgroundUpload.running)throw new IllegalStateException("มีงานอัปโหลดอยู่แล้ว");
                     android.content.ClipData clip=android.content.ClipData.newRawUri("upload",uploadSelection[0]);
                     for(int i=1;i<uploadSelection.length;i++)clip.addItem(new android.content.ClipData.Item(uploadSelection[i]));
-                    Intent task=new Intent(this,BackgroundUpload.class).putExtra("origin",origin).putExtra("tickets",tickets.toString()).setClipData(clip).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent task=new Intent(this,BackgroundUpload.class).putExtra("origin",origin).putExtra("tickets",tickets.toString());
+                    task.setClipData(clip);task.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startForegroundService(task);uploadSelection=null;
                     reply.postMessage("{\"ok\":true}");
                     if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},702);
@@ -143,6 +145,33 @@ public final class MainActivity extends Activity {
         });
         showCover();
         loadLockedHome();
+    }
+    private android.app.AlertDialog queueDialog;
+    private final android.os.Handler queueHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private void showUploadQueue(){
+        if(queueDialog!=null&&queueDialog.isShowing())return;
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);list.setPadding(dp(16),dp(8),dp(16),dp(8));
+        ScrollView scroll=new ScrollView(this);scroll.addView(list);
+        queueDialog=new android.app.AlertDialog.Builder(this).setTitle("คิวอัปโหลด").setView(scroll).setPositiveButton("ปิด",null).create();
+        Runnable refresh=new Runnable(){public void run(){
+            if(queueDialog==null||!queueDialog.isShowing()||!foreground)return;
+            list.removeAllViews();
+            BackgroundUpload.Job[] jobs=BackgroundUpload.snapshot();
+            if(jobs.length==0)list.addView(text("ไม่มีงานอัปโหลด",15));
+            for(BackgroundUpload.Job job:jobs){
+                LinearLayout row=new LinearLayout(MainActivity.this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(0,dp(8),0,dp(8));
+                row.addView(text(job.name,15));row.addView(text(job.status+" · "+job.percent()+"%",13));
+                ProgressBar progress=new ProgressBar(MainActivity.this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(job.percent());row.addView(progress);
+                if(!job.terminal()&&!job.finalizing&&!job.removed){
+                    LinearLayout actions=new LinearLayout(MainActivity.this);Button pause=new Button(MainActivity.this);pause.setText(job.paused?"ทำต่อ":"พัก");pause.setOnClickListener(v->BackgroundUpload.pause(job,!job.paused));actions.addView(pause);
+                    Button remove=new Button(MainActivity.this);remove.setText("ลบจากคิว");remove.setOnClickListener(v->new android.app.AlertDialog.Builder(MainActivity.this).setMessage("ยกเลิกไฟล์นี้เท่านั้น?").setNegativeButton("ไม่",null).setPositiveButton("ยกเลิกไฟล์",(d,w)->BackgroundUpload.remove(job)).show());actions.addView(remove);row.addView(actions);
+                }
+                list.addView(row);
+            }
+            queueHandler.postDelayed(this,1500);
+        }};
+        queueDialog.setOnDismissListener(d->{queueHandler.removeCallbacks(refresh);queueDialog=null;});
+        queueDialog.show();refresh.run();
     }
     private static String errorJSON(String msg){
         try{return new JSONObject().put("ok",false).put("error",msg==null?"บันทึกไม่สำเร็จ":msg).toString();}
@@ -186,7 +215,7 @@ public final class MainActivity extends Activity {
         retry.setOnClickListener(v->{showCover();loadLockedHome();});
         cover=box;root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
-    @Override protected void onPause(){foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);disposeWeb();}else web.onPause();}}
+    @Override protected void onPause(){if(queueDialog!=null)queueDialog.dismiss();foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);disposeWeb();}else web.onPause();}}
     @Override protected void onResume(){super.onResume();foreground=true;if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;

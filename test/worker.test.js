@@ -215,3 +215,29 @@ test('background ticket is upload-only, scoped, single-object and survives auto-
   assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,headers),e)).status,409);
   assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{...headers,'x-vault-upload-ticket':ticket+'x'}),e)).status,401);
 });
+
+test('resumable chunks report confirmed offset, reject unauthorized access, finish once and cancel individually',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const bytes=new Uint8Array(1024*1024+24);bytes.set([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);bytes[bytes.length-1]=99;
+  const issue=await worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({files:[{name:'one.png',mime:'image/png',size:bytes.length},{name:'two.png',mime:'image/png',size:bytes.length}]}),{cookie}),e);
+  const {tickets}=await issue.json();
+  const call=(ticket,action,index,body)=>worker.fetch(req('/api/background-upload-chunks?action='+action+(index===undefined?'':'&index='+index),'POST',body??null,{'x-vault-upload-ticket':ticket,'content-length':String(body?.length||0)}),e);
+  const t=tickets[0].ticket,u=tickets[1].ticket;
+  assert.equal((await call('bad','status')).status,401);
+  assert.equal((await (await call(t,'status')).json()).next,0);
+  assert.equal((await call(t,'part',1,bytes.slice(1024*1024))).status,409);
+  assert.equal((await (await call(t,'part',0,bytes.slice(0,1024*1024))).json()).next,1);
+  assert.equal((await (await call(t,'status')).json()).next,1);
+  assert.equal((await (await call(t,'part',0,bytes.slice(0,1024*1024))).json()).next,1);
+  assert.equal((await call(u,'part',0,bytes.slice(0,1024*1024))).status,200);
+  assert.equal((await call(u,'cancel')).status,200);
+  assert.equal((await call(u,'status')).status,410);
+  assert.equal((await call(t,'finish')).status,409);
+  assert.equal((await call(t,'part',1,bytes.slice(1024*1024))).status,200);
+  const finished=await call(t,'finish');assert.equal(finished.status,201);const item=await finished.json();
+  assert.equal((await (await call(t,'status')).json()).completed,true);
+  assert.equal((await call(t,'cancel')).status,409);
+  const got=await worker.fetch(req('/api/images/'+item.id,'GET',null,{cookie}),e);
+  assert.deepEqual(new Uint8Array(await got.arrayBuffer()),bytes);
+  assert.equal((await (await worker.fetch(req('/api/images','GET',null,{cookie}),e)).json()).items.length,1);
+});

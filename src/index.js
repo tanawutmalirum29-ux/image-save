@@ -209,13 +209,13 @@ function validImageSignature(mime, b) {
   if (mime === 'video/webm') return b.length >= 8 && matches(0,[26,69,223,163]);
   return false;
 }
-async function storeImage(request, env, userId, id, browserMeta = null) {
+async function storeImage(request, env, userId, id, browserMeta = null, suppliedBytes = null) {
     const mime = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!MEDIA_TYPES.has(mime)) return json({ error: 'รองรับ PNG, JPEG, WebP, MP4, WebM และ MOV' }, 415);
     const maxBytes=VIDEO_TYPES.has(mime)?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES;
     const contentLength = Number(request.headers.get('content-length') || 0);
     if (contentLength > maxBytes) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
-    const bytes = await request.arrayBuffer();
+    const bytes = suppliedBytes || await request.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > maxBytes) return json({ error: 'Invalid image size' }, 413);
     if(browserMeta?.expectedSize!==undefined&&bytes.byteLength!==browserMeta.expectedSize)return json({error:'Upload size mismatch'},400);
     let meta = browserMeta || {};
@@ -360,6 +360,62 @@ async function handleInternal(request, env, url) {
   return json({ error: 'Method not allowed' }, 405, { allow: isList ? 'GET' : 'GET, PUT, DELETE' });
 }
 
+const UPLOAD_CHUNK=1024*1024;
+const uploadRoot=p=>'pending-uploads/'+p.exp+'/'+p.owner+'/'+p.id+'/';
+async function chunkUpload(request,env,url,p){
+  const bucket=env.IMAGE_BUCKET,root=uploadRoot(p),cancelKey=root+'cancelled',action=url.searchParams.get('action');
+  const key=objectKey(p.owner,p.id,p.mime,p.createdAt),count=Math.ceil(p.size/UPLOAD_CHUNK);
+  const completed=await bucket.head(key);
+  if(completed){
+    if(action==='finish'||action==='status'){
+      if(!(await bucket.head(indexKey(p.owner,p.id))))await bucket.put(indexKey(p.owner,p.id),JSON.stringify({key,mime:p.mime,sizeBytes:completed.size}),{httpMetadata:{contentType:'application/json'}});
+      if(p.album&&await bucket.head(albumKey(p.owner,p.album)))try{await addMember(bucket,p.owner,p.album,p.id,key);}catch{}
+      const page=await bucket.list({prefix:root,limit:100});if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));
+      return json({completed:true,next:count});
+    }
+    return json({error:'File already saved',completed:true},409);
+  }
+  if(action==='cancel'){
+    await bucket.put(cancelKey,'cancelled');
+    const page=await bucket.list({prefix:root+'part-',limit:100});if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));
+    return json({cancelled:true});
+  }
+  if(await bucket.head(cancelKey))return json({error:'Upload cancelled'},410);
+  const page=await bucket.list({prefix:root+'part-',limit:100});
+  const present=new Map(page.objects.map(o=>[o.key,o.size]));
+  const partKey=i=>root+'part-'+String(i).padStart(3,'0');
+  const partSize=i=>Math.min(UPLOAD_CHUNK,p.size-i*UPLOAD_CHUNK);
+  let next=0;while(next<count&&present.get(partKey(next))===partSize(next))next++;
+  if(action==='status')return json({next,chunkSize:UPLOAD_CHUNK,completed:false});
+  if(action==='part'){
+    const raw=url.searchParams.get('index');if(!/^\d{1,2}$/.test(raw||''))return json({error:'Invalid part'},400);
+    const i=Number(raw);if(i>=count||i>next)return json({error:'Unexpected part',next},409);
+    if(i<next)return json({next,completed:false});
+    const size=partSize(i);
+    if(Number(request.headers.get('content-length'))!==size)return json({error:'Invalid part length'},400);
+    const bytes=await request.arrayBuffer();
+    if(bytes.byteLength!==size)return json({error:'Invalid part length'},400);
+    if(i===0&&!validImageSignature(p.mime,new Uint8Array(bytes)))return json({error:'Invalid media signature'},415);
+    await bucket.put(partKey(i),bytes,{sha256:await crypto.subtle.digest('SHA-256',bytes)});
+    return json({next:i+1,completed:false});
+  }
+  if(action==='finish'){
+    if(next!==count)return json({error:'Missing parts',next},409);
+    if(p.album&&!(await bucket.head(albumKey(p.owner,p.album))))return json({error:'Album no longer exists'},404);
+    const bytes=new Uint8Array(p.size);
+    for(let i=0;i<count;i++){
+      const o=await bucket.get(partKey(i));if(!o)return json({error:'Missing part',next:i},409);
+      const b=new Uint8Array(await new Response(o.body).arrayBuffer());if(b.length!==partSize(i))return json({error:'Invalid stored part'},502);bytes.set(b,i*UPLOAD_CHUNK);
+    }
+    const result=await storeImage(new Request('https://vault-upload.internal',{headers:{'content-type':p.mime}}),env,p.owner,p.id,{name:p.name,provider:'manual',createdAt:p.createdAt,expectedSize:p.size},bytes.buffer);
+    if(!result.ok)return result;
+    const saved=await result.json();let warning;
+    if(p.album)try{await addMember(bucket,p.owner,p.album,p.id,saved.key);}catch{warning='File saved; album assignment failed';}
+    if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));
+    return json({...saved,completed:true,next:count,...(warning?{warning}:{})},201);
+  }
+  return json({error:'Unknown upload action'},400);
+}
 async function handleViewer(request, env, url) {
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
   if (request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)) return json({error:'Forbidden'},403);
@@ -383,6 +439,10 @@ async function handleViewer(request, env, url) {
     const p=await sessionPayload(request,env);
     if(p){const revoked=await authCall(env,'session:'+p.sid,'revoke',{exp:p.exp});if(!revoked.ok)return json({error:'ไม่สามารถยกเลิกเซสชันได้'},503,{'set-cookie':clearCookie()});}
     return json({ok:true},200,{'set-cookie':clearCookie()});
+  }
+  if(url.pathname==='/api/background-upload-chunks'&&request.method==='POST'){
+    const p=await uploadTicket(request,env);if(!p)return json({error:'Upload ticket expired or invalid'},401);
+    return chunkUpload(request,env,url,p);
   }
   if(url.pathname==='/api/background-upload'&&request.method==='POST'){
     const p=await uploadTicket(request,env);
@@ -539,6 +599,14 @@ export class VaultQuota {
   async handle(request){
     const raw=this.env.IMAGE_BUCKET;
     if(!raw)return json({error:'R2 bucket binding is missing'},503);
+    if(new URL(request.url).hostname==='vault-cleanup.internal'){
+      let cursor;const now=Math.floor(Date.now()/1000);
+      do{const page=await raw.list({prefix:'pending-uploads/',limit:1000,...(cursor?{cursor}:{})});
+        const expired=page.objects.filter(o=>Number(o.key.split('/')[1])<=now).map(o=>o.key);
+        if(expired.length)await raw.delete(expired);cursor=page.truncated?page.cursor:null;
+      }while(cursor);
+      return json({ok:true});
+    }
     let used;
     const storageUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
     const checkQuota=async bytes=>{
@@ -576,13 +644,17 @@ function isQuotaRoute(request,url) {
   return url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/');
 }
 export default {
+  async scheduled(event,env,ctx){
+    ctx.waitUntil(env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(new Request('https://vault-cleanup.internal/expire',{method:'POST'})));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
+      if(url.hostname==='vault-cleanup.internal')return json({error:'Forbidden'},403);
       if((url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/'))&&url.protocol!=='https:')return json({error:'HTTPS required'},403);
       if(url.pathname.startsWith('/api/')&&(request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)))return json({error:'Forbidden'},403);
       if(isQuotaRoute(request,url)){
-        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):url.pathname==='/api/background-upload'?!!(await uploadTicket(request,env)):await verifySession(request,env);
+        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):['/api/background-upload','/api/background-upload-chunks'].includes(url.pathname)?!!(await uploadTicket(request,env)):await verifySession(request,env);
         if(!authorized)return json({error:'Unauthorized'},401);
         if(!env.VAULT_QUOTA)return json({error:'Storage quota binding is missing; writes disabled'},503);
         return await env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(request);
