@@ -1,7 +1,6 @@
 package com.tanawut.imagevault;
 
 import android.app.Activity;
-import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,7 +9,6 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -18,6 +16,13 @@ import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.*;
 import android.os.SystemClock;
+import android.util.Base64;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import org.json.JSONObject;
+import java.util.Collections;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int PICK=701;
@@ -31,6 +36,12 @@ public final class MainActivity extends Activity {
     private int generation;
     private ValueCallback<Uri[]> picker;
     private SharedPreferences prefs;
+    private final ExecutorService exports=Executors.newSingleThreadExecutor();
+    private volatile int exportEpoch;
+    private GalleryExport activeExport;
+    private String activeExportId;
+    private volatile boolean foreground;
+    private boolean exportBusy;
 
     private boolean allowed(Uri u){return u!=null&&OriginPolicy.allows(origin,u.toString());}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -88,24 +99,55 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
         });
+        // Origin-scoped message channel; no unrestricted JavascriptInterface.
+        if(Build.VERSION.SDK_INT>=29&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+            WebViewCompat.addWebMessageListener(web,"VaultGallery",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
+                if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){
+                    reply.postMessage("{\"ok\":false,\"error\":\"แอปถูกล็อกหรือโดเมนไม่ถูกต้อง\"}");return;
+                }
+                final String data=message.getData();
+                if(data==null||data.length()>200000||exportBusy){reply.postMessage("{\"ok\":false,\"error\":\"ข้อมูลไม่ถูกต้องหรือกำลังบันทึก\"}");return;}
+                exportBusy=true;final int epoch=exportEpoch;
+                exports.execute(()->{
+                    String result;
+                    try{if(epoch!=exportEpoch||!foreground)throw new IllegalStateException("แอปถูกล็อก");result=galleryMessage(data,epoch);}
+                    catch(Exception e){abortExport();result=errorJSON(e.getMessage());}
+                    final String response=result;
+                    runOnUiThread(()->{exportBusy=false;if(view==web&&epoch==exportEpoch)try{reply.postMessage(response);}catch(Exception ignored){}});
+                });
+            });
+        }
         web.setDownloadListener((url,agent,disposition,mime,size)->{
-            if(!allowed(Uri.parse(url))){Toast.makeText(this,"ดาวน์โหลดไฟล์ออฟไลน์ออกนอกแอปยังไม่รองรับ",Toast.LENGTH_LONG).show();return;}
-            Uri uri=Uri.parse(url);String path=uri.getPath();
-            if(path==null||!path.startsWith("/api/images/")||!"1".equals(uri.getQueryParameter("download")))return;
-            if(Build.VERSION.SDK_INT<29){Toast.makeText(this,"ส่งออกไฟล์รองรับ Android 10 ขึ้นไปในรุ่นทดสอบ",Toast.LENGTH_LONG).show();return;}
-            try{
-                DownloadManager.Request req=new DownloadManager.Request(uri);
-                String cookie=CookieManager.getInstance().getCookie(url);if(cookie!=null)req.addRequestHeader("Cookie",cookie);
-                req.addRequestHeader("User-Agent",agent);req.setMimeType(mime);req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                String name=URLUtil.guessFileName(url,disposition,mime).replaceAll("[^a-zA-Z0-9._-]","_");
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,name);
-                ((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(req);
-                Toast.makeText(this,"ไฟล์ Downloads ไม่ได้เข้ารหัสโดย Image Vault",Toast.LENGTH_LONG).show();
-            }catch(Exception e){Toast.makeText(this,"ดาวน์โหลดไม่ได้บนอุปกรณ์นี้",Toast.LENGTH_SHORT).show();}
+            // Old web versions must not silently export into Downloads.
+            Toast.makeText(this,Build.VERSION.SDK_INT<29?"บันทึกเข้าแกลเลอรีรองรับ Android 10 ขึ้นไป":"กรุณาอัปเดตหน้าเว็บ Image Vault ก่อนบันทึกเข้าแกลเลอรี",Toast.LENGTH_LONG).show();
         });
         showCover();
         loadLockedHome();
     }
+    private static String errorJSON(String msg){
+        try{return new JSONObject().put("ok",false).put("error",msg==null?"บันทึกไม่สำเร็จ":msg).toString();}
+        catch(Exception ignored){return "{\"ok\":false}";}
+    }
+    @androidx.annotation.RequiresApi(29)
+    private String galleryMessage(String data,int epoch)throws Exception{
+        JSONObject m=new JSONObject(data);String type=m.getString("type"),id=m.getString("id");
+        if(!id.matches("[a-zA-Z0-9-]{1,64}"))throw new IllegalArgumentException("รหัสการบันทึกไม่ถูกต้อง");
+        if("start".equals(type)){
+            if(activeExport!=null)throw new IllegalStateException("กำลังบันทึกไฟล์อื่น");
+            activeExport=new GalleryExport(getContentResolver(),m.optString("name"),m.getString("mime"),m.getLong("size"));activeExportId=id;
+        }else{
+            if(activeExport==null||!id.equals(activeExportId))throw new IllegalStateException("ไม่พบรายการบันทึก");
+            if("chunk".equals(type))activeExport.append(Base64.decode(m.getString("data"),Base64.NO_WRAP));
+            else if("finish".equals(type)){
+                if(epoch!=exportEpoch||!foreground)throw new IllegalStateException("แอปถูกล็อก");
+                activeExport.finish();abortExport();
+            }else if("cancel".equals(type))abortExport();
+            else throw new IllegalArgumentException("คำสั่งไม่ถูกต้อง");
+        }
+        return "{\"ok\":true}";
+    }
+    private void abortExport(){if(activeExport!=null){activeExport.close();activeExport=null;activeExportId=null;}}
+    private void invalidateExport(){exportEpoch++;exports.execute(this::abortExport);}
     private void loadLockedHome(){
         final WebView target=web;final int g=++generation;mainError=false;
         CookieManager.getInstance().setCookie(origin,"image_vault_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",ok->{
@@ -124,8 +166,8 @@ public final class MainActivity extends Activity {
         retry.setOnClickListener(v->{showCover();loadLockedHome();});
         cover=box;root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
-    @Override protected void onPause(){super.onPause();if(web!=null){showCover();if(!picking){reopen=true;disposeWeb();}else web.onPause();}}
-    @Override protected void onResume(){super.onResume();if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
+    @Override protected void onPause(){foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;disposeWeb();}else web.onPause();}}
+    @Override protected void onResume(){super.onResume();foreground=true;if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;
         if(expired){if(picker!=null){picker.onReceiveValue(null);picker=null;}reopen=true;disposeWeb();return;}
@@ -134,5 +176,5 @@ public final class MainActivity extends Activity {
             if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())){uris=null;break;}picker.onReceiveValue(uris);picker=null;}
     }
     @Override public void onBackPressed(){if(web!=null){web.evaluateJavascript("if(document.querySelector('dialog[open]')){document.querySelector('dialog[open]').close()}else{window.dispatchEvent(new Event('vault-native-lock'))}",null);}else super.onBackPressed();}
-    @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}disposeWeb();super.onDestroy();}
+    @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}disposeWeb();foreground=false;invalidateExport();exports.shutdown();super.onDestroy();}
 }

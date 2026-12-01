@@ -4,6 +4,7 @@
   const state={items:[],albums:[],album:'',cursor:null,query:'',generation:0,epoch:0,loading:false,uploading:false,signedIn:false,view:'',member:'',files:[],action:null,storage:null,offlineOnly:false,localItems:[],urls:new Map(),viewURL:'',syncing:false};
   const local=window.VaultOffline, localAlbum='@offline';
   let observer,installEvent,pickerUntil=0,hiddenAt=0;
+  const nativeAndroid=()=>navigator.userAgent.includes('ImageVaultAndroid/');
   const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true||navigator.userAgent.includes('ImageVaultAndroid/');
   const localView=()=>state.offlineOnly||state.album===localAlbum;
   function revokeThumbs(){observer?.disconnect();for(const url of state.urls.values())URL.revokeObjectURL(url);state.urls.clear();}
@@ -157,8 +158,47 @@
     const items=shown(),i=items.findIndex(x=>x.id===id),x=items[i];if(!x)return;
     state.view=id;clearVideo();revokeView();$('viewerImage').removeAttribute('src');hidden('viewerImage',video(x));let url=imgURL(id)+'/file';if(localView()){const g=state.epoch;try{const b=await local.blob(id,x.mime);if(g!==state.epoch||state.view!==id)return;url=URL.createObjectURL(b);state.viewURL=url;}catch(e){if(g===state.epoch)toast(e.message);return;}}if(video(x)){$('viewerVideo').src=url;hidden('viewerVideo',false);}else{$('viewerImage').src=url;$('viewerImage').alt=x.name;}$('viewerName').textContent=x.name;$('viewerMeta').textContent=fmtBytes(x.sizeBytes)+' · '+fmtDate(x.createdAt);
     $('viewerDetails').textContent=[[x.provider,x.model].filter(Boolean).join(' · '),x.prompt].filter(Boolean).join('\n');
-    $('viewerDownload').href=localView()?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||!local.ready()||!navigator.onLine);hidden('removeLocal',!localView());$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
+    $('viewerDownload').href=localView()?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;if(nativeAndroid()){$('viewerDownloadLabel').textContent='บันทึกลงเครื่อง';$('viewerDownload').title='บันทึกลงแกลเลอรีมือถือ (ไม่เข้ารหัส)';}hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||!local.ready()||!navigator.onLine);hidden('removeLocal',!localView());$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
   }
+  let savingGallery=false;
+  async function exportToGallery(event){
+    if(!nativeAndroid())return;
+    event.preventDefault();
+    if(savingGallery||!state.signedIn||!state.view)return;
+    if(!window.VaultGallery){toast('บันทึกเข้าแกลเลอรีต้องใช้ Android 10 ขึ้นไปและ Android System WebView รุ่นที่รองรับ');return;}
+    const item=state.items.find(x=>x.id===state.view);
+    if(!item)return;
+    const epoch=state.epoch, id=crypto.randomUUID(), channel=window.VaultGallery, button=$('viewerDownload');
+    savingGallery=true;button.setAttribute('aria-disabled','true');
+    let started=false, pending=null;
+    channel.onmessage=e=>{if(!pending)return;const p=pending;pending=null;clearTimeout(p.timer);try{const v=JSON.parse(e.data);if(v.ok)p.resolve();else p.reject(Error(v.error||'บันทึกไม่สำเร็จ'));}catch(err){p.reject(err);}};
+    function send(type,extra={}){
+      return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{pending=null;reject(Error('ระบบบันทึกไม่ตอบสนอง'));},20000);
+        pending={resolve,reject,timer};
+        try{channel.postMessage(JSON.stringify({type,id,...extra}));}catch(e){clearTimeout(timer);pending=null;reject(e);}
+      });
+    }
+    try{
+      let blob;
+      if(localView())blob=await local.blob(item.id,item.mime);
+      else{const response=await fetch(imgURL(item.id)+'/file?download=1',{credentials:'same-origin',cache:'no-store'});if(!response.ok)throw Error('ดาวน์โหลดไม่สำเร็จ HTTP '+response.status);blob=await response.blob();}
+      if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อกแล้ว');
+      if(blob.size<12||blob.size>50*1024*1024)throw Error('ขนาดไฟล์ไม่รองรับ');
+      started=true;await send('start',{name:item.name,mime:item.mime,size:blob.size});
+      for(let offset=0;offset<blob.size;offset+=128*1024){
+        if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อกแล้ว');
+        const bytes=new Uint8Array(await blob.slice(offset,offset+128*1024).arrayBuffer());
+        let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+        await send('chunk',{data:btoa(binary)});
+      }
+      if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อกแล้ว');
+      await send('finish');started=false;
+      if(epoch===state.epoch){$('viewerMeta').textContent='บันทึกลงแกลเลอรีแล้ว · Image Vault';toast('บันทึกลงแกลเลอรีแล้ว');}
+    }catch(e){if(started)try{await send('cancel');}catch{}if(epoch===state.epoch){$('viewerMeta').textContent=e.message;toast(e.message);}}
+    finally{channel.onmessage=null;savingGallery=false;button.removeAttribute('aria-disabled');}
+  }
+  $('viewerDownload').addEventListener('click',exportToGallery);
   function step(n){const items=shown(),i=items.findIndex(x=>x.id===state.view);if(items[i+n])showImage(items[i+n].id);}
   $('grid').onclick=e=>{const b=e.target.closest('[data-view]');if(b)showImage(b.dataset.view);};
   $('prevImage').onclick=()=>step(-1);$('nextImage').onclick=()=>step(1);$('closeViewer').onclick=()=>closeDialog('viewer');

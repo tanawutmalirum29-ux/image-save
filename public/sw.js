@@ -1,4 +1,4 @@
-const CACHE='vault-shell-v3-isolated';
+const CACHE='vault-shell-v4-gallery';
 const SHELL=['/','/app.js','/offline.js','/style.css','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const c=await caches.open(CACHE);

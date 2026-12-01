@@ -35,3 +35,5 @@ android {
 tasks.configureEach { t ->
     if (t.name == 'assembleRelease' && !hasSigning) t.doFirst { throw new GradleException('Release requires the original private signing key') }
 }
+
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
