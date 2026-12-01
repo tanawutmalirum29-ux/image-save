@@ -13,7 +13,8 @@ import java.util.concurrent.*;
 
 public final class BackgroundUpload extends Service {
     private static final String CHANNEL="vault_upload";
-    private static final int ID=817, CHUNK=1024*1024;
+    private static final int ID=817, CHUNK=16*1024*1024;
+    private static final long MAX=9_989_000_000L;
     static volatile boolean running=false;
     private static volatile BackgroundUpload instance;
     private static volatile Job[] jobs=new Job[0];
@@ -49,7 +50,7 @@ public final class BackgroundUpload extends Service {
         running=true;stopping=false;Notification n=notice("กำลังเตรียมอัปโหลด",0,0,true);
         if(Build.VERSION.SDK_INT>=29)startForeground(ID,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);else startForeground(ID,n);
         if(intent==null){stopSelf();return START_NOT_STICKY;}
-        PowerManager pm=getSystemService(PowerManager.class);wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"ImageVault:upload");wake.acquire(7200000L);
+        PowerManager pm=getSystemService(PowerManager.class);wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"ImageVault:upload");wake.acquire(21600000L);
         worker.execute(()->runBatch(intent));return START_NOT_STICKY;
     }
     private void update(){
@@ -65,7 +66,7 @@ public final class BackgroundUpload extends Service {
             JSONArray tickets=new JSONArray(intent.getStringExtra("tickets"));ClipData clip=intent.getClipData();int total=tickets.length();
             if(clip==null||total!=clip.getItemCount()||total<1||total>30)throw new IOException("Invalid selection");
             Job[] list=new Job[total];for(int i=0;i<total;i++){Uri uri=clip.getItemAt(i).getUri();if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Invalid URI");list[i]=new Job(uri,tickets.getJSONObject(i));}jobs=list;
-            long deadline=SystemClock.elapsedRealtime()+7100000L;
+            long deadline=SystemClock.elapsedRealtime()+21000000L;
             while(!stopping&&SystemClock.elapsedRealtime()<deadline){
                 boolean pending=false,worked=false;
                 for(Job j:list){
@@ -86,9 +87,10 @@ public final class BackgroundUpload extends Service {
         finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0;for(Job j:jobs)if(j.finished)ok++;notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length,0,0,false));stopSelf();});}
     }
     private void process(String origin,Job j)throws Exception{
-        if(j.size<1||j.size>50L*1024*1024)throw new Permanent(400);
+        if(j.size<1||j.size>MAX)throw new Permanent(400);
         JSONObject status=call(origin,j,"status",-1,null);
         if(status.optBoolean("completed")){finish(j);return;}
+        if(status.optInt("chunkSize")!=CHUNK)throw new Permanent(400);
         int next=status.getInt("next"),count=(int)((j.size+CHUNK-1)/CHUNK);
         if(next<0||next>count)throw new Permanent(400);
         j.sent=Math.min(j.size,(long)next*CHUNK);j.status="กำลังอัปโหลด";update();
@@ -114,7 +116,7 @@ public final class BackgroundUpload extends Service {
         String path="/api/background-upload-chunks?action="+action+(index>=0?"&index="+index:"");
         HttpsURLConnection c=(HttpsURLConnection)new URL(origin+path).openConnection();active=c;
         try{
-            c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(45000);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(bytes==null?0:bytes.length);c.setRequestProperty("Content-Type","application/octet-stream");c.setRequestProperty("X-Vault-Upload-Ticket",j.ticket.getString("ticket"));
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(bytes==null?0:bytes.length);c.setRequestProperty("Content-Type","application/octet-stream");c.setRequestProperty("X-Vault-Upload-Ticket",j.ticket.getString("ticket"));
             if(!action.equals("cancel")&&(j.paused||j.removed))throw new IOException("Paused");
             try(OutputStream out=c.getOutputStream()){if(bytes!=null){for(int p=0;p<bytes.length;p+=65536){if(stopping||j.paused||j.removed)throw new IOException("Paused");out.write(bytes,p,Math.min(65536,bytes.length-p));}}}
             int code=c.getResponseCode();InputStream stream=code>=400?c.getErrorStream():c.getInputStream();String body="";
