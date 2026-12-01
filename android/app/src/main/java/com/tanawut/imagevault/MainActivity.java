@@ -110,7 +110,7 @@ public final class MainActivity extends Activity {
                 exportBusy=true;final int epoch=exportEpoch;
                 exports.execute(()->{
                     String result;
-                    try{if(epoch!=exportEpoch||!foreground)throw new IllegalStateException("แอปถูกล็อก");result=galleryMessage(data,epoch);}
+                    try{if(epoch!=exportEpoch||!foreground)throw new IllegalStateException("แอปถูกล็อก");if(Build.VERSION.SDK_INT<29)throw new IllegalStateException("Android 10 required");result=galleryMessage(data,epoch);}
                     catch(Exception e){abortExport();result=errorJSON(e.getMessage());}
                     final String response=result;
                     runOnUiThread(()->{exportBusy=false;if(view==web&&epoch==exportEpoch)try{reply.postMessage(response);}catch(Exception ignored){}});
@@ -146,7 +146,7 @@ public final class MainActivity extends Activity {
         }
         return "{\"ok\":true}";
     }
-    private void abortExport(){if(activeExport!=null){activeExport.close();activeExport=null;activeExportId=null;}}
+    private void abortExport(){if(Build.VERSION.SDK_INT>=29&&activeExport!=null){activeExport.close();activeExport=null;activeExportId=null;}}
     private void invalidateExport(){exportEpoch++;exports.execute(this::abortExport);}
     private void loadLockedHome(){
         final WebView target=web;final int g=++generation;mainError=false;

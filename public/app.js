@@ -194,8 +194,8 @@
       }
       if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อกแล้ว');
       await send('finish');started=false;
-      if(epoch===state.epoch){$('viewerMeta').textContent='บันทึกลงแกลเลอรีแล้ว · Image Vault';toast('บันทึกลงแกลเลอรีแล้ว');}
-    }catch(e){if(started)try{await send('cancel');}catch{}if(epoch===state.epoch){$('viewerMeta').textContent=e.message;toast(e.message);}}
+      if(epoch===state.epoch){if(state.view===item.id)$('viewerMeta').textContent='บันทึกลงแกลเลอรีแล้ว · Image Vault';toast('บันทึกลงแกลเลอรีแล้ว');}
+    }catch(e){if(started)try{await send('cancel');}catch{}if(epoch===state.epoch){if(state.view===item.id)$('viewerMeta').textContent=e.message;toast(e.message);}}
     finally{channel.onmessage=null;savingGallery=false;button.removeAttribute('aria-disabled');}
   }
   $('viewerDownload').addEventListener('click',exportToGallery);
