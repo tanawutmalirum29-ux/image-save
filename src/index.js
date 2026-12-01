@@ -87,6 +87,28 @@ function serviceAuthorized(request, env) {
   const match = /^Bearer ([^\s]{1,512})$/i.exec(request.headers.get('authorization') || '');
   return !!expected && !!match && constantTimeEqual(match[1], expected);
 }
+// Upload-only, single-object capabilities survive UI auto-lock, not password rotation.
+async function uploadTicket(request,env){
+  if(!env.VAULT_VIEW_PASSWORD||!env.VAULT_SESSION_SECRET)return null;
+  const token=request.headers.get('x-vault-upload-ticket')||'';
+  if(token.length>2048)return null;
+  const [body,sig,extra]=token.split('.');
+  if(!body||!sig||extra)return null;
+  try{
+    if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
+    const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
+    if(p.sub!=='vault-upload-v1'||!ID_RE.test(p.id)||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+7200||!MEDIA_TYPES.has(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>MAX_VIDEO_BYTES||(p.album&&!ID_RE.test(p.album)))return null;
+    return p;
+  }catch{return null;}
+}
+function renamedName(value,mime){
+  if(typeof value!=='string'||/[\u0000-\u001f\u007f/\\]/.test(value))return '';
+  const name=value.trim(),ext=MEDIA_TYPES.get(mime);
+  if(!ext||!name||name==='.'||name==='..')return '';
+  const endings=mime==='image/jpeg'?/\.jpe?g$/i:new RegExp('\\.'+ext+'$','i');
+  const final=endings.test(name)?name:name.replace(/\.(png|jpe?g|webp|mp4|webm|mov)$/i,'')+'.'+ext;
+  return final.length<=180&&final!=='.'+ext?final:'';
+}
 function objectKey(userId, id, mime, createdAt = Date.now()) {
   const ext = MEDIA_TYPES.get(mime);
   const stamp = String(Math.max(0, Number(createdAt) || Date.now())).padStart(13, '0');
@@ -148,7 +170,10 @@ function contentResponse(object, download = false, range = null) {
   headers.set('x-frame-options','DENY');
   headers.set('x-content-type-options', 'nosniff');
   headers.set('content-security-policy', "default-src 'none'; sandbox");
-  headers.set('content-disposition', `${download ? 'attachment' : 'inline'}; filename="${object.key.split('/').pop()}"`);
+  const fallback=object.key.split('/').pop();
+  const name=renamedName(object.customMetadata?.name,object.customMetadata?.mime)||fallback;
+  const encoded=encodeURIComponent(name.toWellFormed()).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
+  headers.set('content-disposition',`${download?'attachment':'inline'}; filename="${fallback}"; filename*=UTF-8''${encoded}`);
   headers.set('accept-ranges','bytes');
   headers.set('content-length',String(range ? range.length : object.size));
   if (range) headers.set('content-range',`bytes ${range.offset}-${range.offset+range.length-1}/${object.size}`);
@@ -192,6 +217,7 @@ async function storeImage(request, env, userId, id, browserMeta = null) {
     if (contentLength > maxBytes) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
     const bytes = await request.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > maxBytes) return json({ error: 'Invalid image size' }, 413);
+    if(browserMeta?.expectedSize!==undefined&&bytes.byteLength!==browserMeta.expectedSize)return json({error:'Upload size mismatch'},400);
     let meta = browserMeta || {};
     if (!validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดสื่อ' }, 415);
     if (!browserMeta) { try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta') || ''))); } catch { /* optional metadata */ } }
@@ -358,6 +384,19 @@ async function handleViewer(request, env, url) {
     if(p){const revoked=await authCall(env,'session:'+p.sid,'revoke',{exp:p.exp});if(!revoked.ok)return json({error:'ไม่สามารถยกเลิกเซสชันได้'},503,{'set-cookie':clearCookie()});}
     return json({ok:true},200,{'set-cookie':clearCookie()});
   }
+  if(url.pathname==='/api/background-upload'&&request.method==='POST'){
+    const p=await uploadTicket(request,env);
+    if(!p)return json({error:'Upload ticket expired or invalid'},401);
+    if(request.headers.get('content-type')!==p.mime||Number(request.headers.get('content-length'))!==p.size)return json({error:'Upload metadata mismatch'},400);
+    if(await getObjectKey(env.IMAGE_BUCKET,p.owner,p.id))return json({error:'Upload already completed'},409);
+    if(p.album&&!(await env.IMAGE_BUCKET.head(albumKey(p.owner,p.album))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const result=await storeImage(request,env,p.owner,p.id,{name:p.name,provider:'manual',createdAt:p.createdAt,expectedSize:p.size});
+    if(!result.ok||!p.album)return result;
+    const saved=await result.json();
+    try{await addMember(env.IMAGE_BUCKET,p.owner,p.album,p.id,saved.key);}
+    catch{return json({...saved,warning:'บันทึกไฟล์แล้ว แต่เพิ่มเข้าอัลบั้มไม่สำเร็จ'},201);}
+    return json(saved,201);
+  }
   if (!(await verifySession(request, env))) return json({ error: 'ต้องเข้าสู่ระบบก่อน' }, 401);
   const owner = await viewerOwner(env);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
@@ -366,6 +405,21 @@ async function handleViewer(request, env, url) {
     return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
   }
   if (url.pathname === '/api/albums' || url.pathname.startsWith('/api/albums/')) return handleAlbums(request,env,url,owner);
+  if(url.pathname==='/api/upload-tickets'&&request.method==='POST'){
+    if(Number(request.headers.get('content-length')||0)>32768)return json({error:'Invalid batch'},413);
+    const raw=await request.text();if(raw.length>32768)return json({error:'Invalid batch'},413);
+    let body;try{body=JSON.parse(raw);}catch{return json({error:'Invalid batch'},400);}
+    const album=body?.album||'',files=body?.files;
+    if(!Array.isArray(files)||!files.length||files.length>30)return json({error:'เลือกได้สูงสุด 30 ไฟล์ต่อชุด'},400);
+    if(album&&(!ID_RE.test(album)||!(await env.IMAGE_BUCKET.head(albumKey(owner,album)))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const entries=[];
+    for(const f of files){
+      const name=renamedName(f?.name,f?.mime);
+      if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>MAX_VIDEO_BYTES)return json({error:'ชื่อ ชนิด หรือขนาดไฟล์ไม่ถูกต้อง (สูงสุด 50 MB)'},400);
+      entries.push({sub:'vault-upload-v1',owner,id:crypto.randomUUID(),name,mime:f.mime,size:f.size,album,createdAt:Date.now(),exp:Math.floor(Date.now()/1000)+7200});
+    }
+    return json({tickets:await Promise.all(entries.map(async p=>({ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size})))});
+  }
   if (url.pathname === '/api/images' && request.method === 'POST') {
     const album = url.searchParams.get('album');
     if (album && (!ID_RE.test(album) || !(await env.IMAGE_BUCKET.head(albumKey(owner,album))))) return json({error:'ไม่พบอัลบั้ม'},404);
@@ -386,6 +440,19 @@ async function handleViewer(request, env, url) {
   const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/file)?$/i.exec(url.pathname);
   if (media) {
     const [, id] = media;
+    if(!ID_RE.test(id))return json({error:'Not found'},404);
+    if(request.method==='PATCH'&&url.pathname==='/api/images/'+id){
+      const key=await getObjectKey(env.IMAGE_BUCKET,owner,id);
+      const object=key&&await env.IMAGE_BUCKET.get(key);
+      if(!object)return json({error:'ไม่พบไฟล์'},404);
+      const raw=await request.text();if(raw.length>4096)return json({error:'Invalid name'},413);
+      let body;try{body=JSON.parse(raw);}catch{return json({error:'Invalid name'},400);}
+      const name=renamedName(body?.name,object.customMetadata?.mime||object.httpMetadata?.contentType);
+      if(!name)return json({error:'ชื่อไฟล์ไม่ถูกต้อง (สูงสุด 180 ตัวอักษร)'},400);
+      const bytes=await new Response(object.body).arrayBuffer();
+      await env.IMAGE_BUCKET.put(key,bytes,{httpMetadata:object.httpMetadata,customMetadata:{...object.customMetadata,name},sha256:await crypto.subtle.digest('SHA-256',bytes)});
+      return json({...itemFromObject(object),name});
+    }
     if (request.method === 'GET') {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
       return readMedia(env.IMAGE_BUCKET,key,request,url.searchParams.get('download') === '1');
@@ -515,7 +582,7 @@ export default {
       if((url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/'))&&url.protocol!=='https:')return json({error:'HTTPS required'},403);
       if(url.pathname.startsWith('/api/')&&(request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)))return json({error:'Forbidden'},403);
       if(isQuotaRoute(request,url)){
-        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):await verifySession(request,env);
+        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):url.pathname==='/api/background-upload'?!!(await uploadTicket(request,env)):await verifySession(request,env);
         if(!authorized)return json({error:'Unauthorized'},401);
         if(!env.VAULT_QUOTA)return json({error:'Storage quota binding is missing; writes disabled'},503);
         return await env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(request);

@@ -188,3 +188,30 @@ test('security: optional owner scope, strict bearer and private media',async()=>
   delete e.VAULT_AUTH;
   assert.equal((await worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD})),e)).status,503);
 });
+test('rename preserves media ID, album, bytes and protected download filename',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const album=(await (await call('/api/albums','POST','{"name":"album"}')).json()).id;
+  const up=await call('/api/images?album='+album,'POST',png,{'content-type':'image/png','x-image-name':'old.png'});const {id}=await up.json();const path='/api/images/'+id;
+  assert.equal((await worker.fetch(req(path,'PATCH','{"name":"unauthorized"}'),e)).status,401);
+  assert.equal((await call(path,'PATCH','{"name":"../bad"}')).status,400);
+  assert.equal((await call(path,'PATCH',JSON.stringify({name:'ชื่อใหม่'}))).status,200);
+  assert.equal((await (await call('/api/images')).json()).items[0].name,'ชื่อใหม่.png');
+  assert.equal((await (await call('/api/albums/'+album+'/images')).json()).items[0].name,'ชื่อใหม่.png');
+  const downloaded=await call(path+'/file?download=1');assert.match(downloaded.headers.get('content-disposition'),/filename\*=UTF-8''/);
+  assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()),png);
+});
+test('background ticket is upload-only, scoped, single-object and survives auto-lock',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const bytes=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const issue=await worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({files:[{name:'test.png',mime:'image/png',size:bytes.length}]}),{cookie}),e);
+  assert.equal(issue.status,200);const {tickets:[{ticket}]}=await issue.json();
+  const headers={'content-type':'image/png','content-length':String(bytes.length),'x-vault-upload-ticket':ticket};
+  await worker.fetch(req('/api/logout','POST',null,{cookie}),e);
+  assert.equal((await worker.fetch(req('/api/images','GET',null,headers),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{...headers,'content-length':'1'}),e)).status,400);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,headers),e)).status,201);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,headers),e)).status,409);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{...headers,'x-vault-upload-ticket':ticket+'x'}),e)).status,401);
+});

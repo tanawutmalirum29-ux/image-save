@@ -55,7 +55,7 @@
 </main></div>
 <dialog id="actionDialog" class="sheet" aria-labelledby="actionTitle"><form id="actionForm">
 <div class="dialog-head"><h2 id="actionTitle"></h2><button type="button" class="icon-button" data-close="actionDialog" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
-<p id="actionText" class="muted"></p><div id="actionField" class="hidden"><label for="actionInput">ชื่ออัลบั้ม</label><input id="actionInput" maxlength="80" autocomplete="off" placeholder="เช่น ภาพส่วนตัว"></div>
+<p id="actionText" class="muted"></p><div id="actionField" class="hidden"><label id="actionLabel" for="actionInput">ชื่ออัลบั้ม</label><input id="actionInput" maxlength="80" autocomplete="off" placeholder="เช่น ภาพส่วนตัว"></div>
 <div id="actionError" class="error hidden" role="alert"></div><footer class="dialog-actions"><button type="button" data-close="actionDialog">ยกเลิก</button><button id="actionSubmit" class="primary" type="submit">บันทึก</button></footer>
 </form></dialog>
 <dialog id="uploadPanel" class="sheet" aria-labelledby="uploadTitle"><form id="uploadForm">
@@ -64,7 +64,7 @@
 <div id="fileSummary" class="muted file-summary">ยังไม่ได้เลือกภาพ</div>
 <label for="uploadAlbum">บันทึกเข้าอัลบั้ม</label><select id="uploadAlbum"></select>
 <progress id="uploadProgress" value="0" max="1" class="hidden"></progress><div id="uploadStatus" class="upload-status hidden" role="status" aria-live="polite"></div>
-<footer class="dialog-actions"><button id="uploadButton" type="submit" class="primary" disabled>อัปโหลดไฟล์</button></footer>
+<p id="backgroundHint" class="muted hidden">อัปโหลดเบื้องหลัง: เลือกไฟล์จากเครื่องแล้วกดปุ่มนี้ ปิดหน้าจอได้ คลังจะล็อกตามเดิม</p><button type="button" id="backgroundUpload" class="hidden" disabled>อัปโหลดเบื้องหลัง</button><footer class="dialog-actions"><button id="uploadButton" type="submit" class="primary" disabled>อัปโหลดไฟล์</button></footer>
 </form></dialog>
 <dialog id="albumDialog" class="sheet" aria-labelledby="memberTitle"><form id="memberForm">
 <div class="dialog-head"><h2 id="memberTitle">เพิ่มเข้าอัลบั้ม</h2><button type="button" id="memberCancel" class="icon-button" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div><p class="muted">ภาพต้นฉบับจะไม่ถูกทำสำเนา</p>
@@ -73,7 +73,7 @@
 <dialog id="viewer" class="viewer" aria-labelledby="viewerName"><div class="viewer-shell">
 <header class="viewer-top"><div class="viewer-heading"><h2 id="viewerName"></h2><span id="viewerMeta" class="muted"></span></div><button class="icon-button" id="closeViewer" aria-label="ปิดภาพ"><svg><use href="#i-close"/></svg></button></header>
 <div class="image-stage"><button id="prevImage" class="icon-button nav-prev" aria-label="ภาพก่อนหน้า"><svg><use href="#i-prev"/></svg></button><img id="viewerImage" alt=""><video id="viewerVideo" class="hidden" controls playsinline preload="metadata"></video><button id="nextImage" class="icon-button nav-next" aria-label="ภาพถัดไป"><svg><use href="#i-next"/></svg></button></div>
-<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg><span id="viewerDownloadLabel">ดาวน์โหลด</span></a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="saveLocal">เก็บไว้ดูออฟไลน์</button><button id="removeLocal" class="hidden">ลบสำเนาในเครื่อง</button><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
+<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg><span id="viewerDownloadLabel">ดาวน์โหลด</span></a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="viewerRename">เปลี่ยนชื่อไฟล์</button><button id="saveLocal">เก็บไว้ดูออฟไลน์</button><button id="removeLocal" class="hidden">ลบสำเนาในเครื่อง</button><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
 </div></dialog>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"><span id="toastText"></span><button id="toastClose" class="icon-button" aria-label="ปิดข้อความ"><svg><use href="#i-close"/></svg></button></div>
 </body></html>
