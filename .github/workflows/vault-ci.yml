@@ -1,0 +1,33 @@
+name: Vault web and Studio integration
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: image-save
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: tanawutmalirum29-ux/AI-CODE-CHAT
+          ref: main
+          path: studio
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm test
+        working-directory: image-save
+      - run: npm ci --no-audit --no-fund
+        working-directory: studio
+      - run: node --test test/image-vault.test.mjs
+        working-directory: studio
+        env:
+          IMAGE_VAULT_WORKER_FILE: ${{ github.workspace }}/image-save/src/index.js

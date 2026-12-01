@@ -3,6 +3,9 @@ main = "src/index.js"
 compatibility_date = "2026-11-29"
 workers_dev = true
 
+[images]
+binding = "IMAGES"
+
 [assets]
 directory = "./public"
 binding = "ASSETS"

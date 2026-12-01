@@ -156,6 +156,28 @@ function contentResponse(object, download = false, range = null) {
 }
 
 
+async function readThumbnail(env, key) {
+  if (!key) return json({error:'ไม่พบไฟล์'}, 404);
+  if (!env.IMAGES) return json({error:'ภาพย่อยังไม่พร้อม'}, 503);
+  const object = await env.IMAGE_BUCKET.get(key);
+  if (!object) return json({error:'ไม่พบไฟล์'}, 404);
+  if (!IMAGE_TYPES.has(itemFromObject(object).mime)) return json({error:'รองรับภาพนิ่งเท่านั้น'}, 415);
+  try {
+    const output = await env.IMAGES.input(object.body)
+      .transform({width:256, height:256, fit:'scale-down'})
+      .output({format:'image/webp', quality:72});
+    const response = output.response();
+    if (!response.ok) return json({error:'สร้างภาพย่อไม่สำเร็จ'}, 502);
+    return new Response(response.body, {headers:{
+      'content-type':'image/webp', 'cache-control':'private, no-store',
+      'x-content-type-options':'nosniff', 'cross-origin-resource-policy':'same-origin',
+      'referrer-policy':'no-referrer', 'content-security-policy':"default-src 'none'; sandbox"
+    }});
+  } catch {
+    return json({error:'สร้างภาพย่อไม่สำเร็จ'}, 502);
+  }
+}
+
 async function readMedia(bucket,key,request,download) {
   if (!key) return json({error:'ไม่พบไฟล์'},404);
   const raw=request.headers.get('range');
@@ -308,11 +330,15 @@ async function handleInternal(request, env, url) {
     const usedBytes=await env.storageUsage();
     return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
   }
-  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
+  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36})(?:\/(file|thumbnail))?)?$/i.exec(url.pathname);
   if (!match) return json({ error: 'Not found' }, 404);
   const [, userId, id] = match;
   if(String(env.VAULT_SERVICE_OWNER_ONLY||'').toLowerCase()==='true'&&userId!==await viewerOwner(env))return json({error:'Service owner not allowed'},403);
   if (id && !ID_RE.test(id)) return json({error:'Invalid ID'},400);
+  if (match[3] === 'thumbnail') {
+    if (request.method !== 'GET') return json({error:'Method not allowed'}, 405);
+    return readThumbnail(env, await getObjectKey(env.IMAGE_BUCKET, userId, id));
+  }
   const isList = !id;
   if (isList && request.method === 'GET') {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
@@ -383,9 +409,13 @@ async function handleViewer(request, env, url) {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 60, 100));
     return json(await listObjects(env.IMAGE_BUCKET, owner, url.searchParams.get('cursor') || '', limit));
   }
-  const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/file)?$/i.exec(url.pathname);
+  const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/(file|thumbnail))?$/i.exec(url.pathname);
   if (media) {
-    const [, id] = media;
+    const [, id, variant] = media;
+    if (variant === 'thumbnail') {
+      if (request.method !== 'GET') return json({error:'Method not allowed'}, 405);
+      return readThumbnail(env, await getObjectKey(env.IMAGE_BUCKET, owner, id));
+    }
     if (request.method === 'GET') {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
       return readMedia(env.IMAGE_BUCKET,key,request,url.searchParams.get('download') === '1');
@@ -473,7 +503,16 @@ export class VaultQuota {
     const raw=this.env.IMAGE_BUCKET;
     if(!raw)return json({error:'R2 bucket binding is missing'},503);
     let used;
-    const storageUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
+    // All writes are serialized here. Never reuse a display estimate to approve growth.
+    const reporting = request.method === 'GET';
+    if (!reporting) this.report = null;
+    const storageUsage = async () => {
+      if (used !== undefined) return used;
+      if (reporting && this.report?.until > Date.now()) return this.report.bytes;
+      used = await bucketUsage(raw);
+      if (reporting) this.report = {bytes:used, until:Date.now() + 60_000};
+      return used;
+    };
     const checkQuota=async bytes=>{
       if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('Invalid write size');
       if((await storageUsage())+bytes>STORAGE_LIMIT)throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอ (จำกัด 9.99 GB)');

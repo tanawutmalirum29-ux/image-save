@@ -188,3 +188,59 @@ test('security: optional owner scope, strict bearer and private media',async()=>
   delete e.VAULT_AUTH;
   assert.equal((await worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD})),e)).status,503);
 });
+test('storage reports reuse a recent count, expire and invalidate on changes', async t => {
+  const e = env();
+  let now = Date.now(), scans = 0;
+  t.mock.method(Date, 'now', () => now);
+  const list = e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);
+  e.IMAGE_BUCKET.list = options => { scans++; return list(options); };
+  const headers = {authorization:'Bearer test-service-token'};
+  const report = async () => (await worker.fetch(req('/internal/v1/storage', 'GET', null, headers), e)).json();
+  assert.equal((await report()).usedBytes, 0);
+  assert.equal((await report()).usedBytes, 0);
+  assert.equal(scans, 1);
+  await e.IMAGE_BUCKET.put('external', 'hello');
+  now += 61_000;
+  assert.equal((await report()).usedBytes, 5);
+  assert.equal(scans, 2);
+  const path = '/internal/v1/users/'+'a'.repeat(32)+'/images/'+crypto.randomUUID();
+  const jpeg = Uint8Array.of(255,216,255,217);
+  assert.equal((await worker.fetch(req(path,'PUT',jpeg,{...headers,'content-type':'image/jpeg'}),e)).status,201);
+  assert.ok((await report()).usedBytes > 5);
+  assert.equal((await worker.fetch(req(path,'DELETE',null,headers),e)).status,200);
+  assert.equal((await report()).usedBytes, 5);
+});
+
+test('viewer and Studio thumbnails share image transformation and enforce their own access', async () => {
+  const e = env();
+  const jpeg = Uint8Array.of(255,216,255,217);
+  const h = {authorization:'Bearer test-service-token'};
+  const login = await worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD})),e);
+  const viewer = {cookie:login.headers.get('set-cookie').split(';')[0]};
+  const upload = await worker.fetch(req('/api/images','POST',jpeg,{...viewer,'content-type':'image/jpeg'}),e);
+  const {id} = await upload.json();
+  const owner = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('shared'))).toString('hex').slice(0,32);
+  const path = '/api/images/'+id+'/thumbnail';
+  const internal = '/internal/v1/users/'+owner+'/images/'+id+'/thumbnail';
+  const call = (url, headers) => worker.fetch(req(url,'GET',null,headers),e);
+  assert.equal((await call(path, {})).status,401);
+  assert.equal((await call(internal, {})).status,401);
+  assert.equal((await call(path, viewer)).status,503);
+  e.IMAGES = {input(body){return {transform(options){
+    assert.deepEqual(options,{width:256,height:256,fit:'scale-down'});
+    return {async output(format){
+      assert.equal(format.format,'image/webp');
+      assert.deepEqual(new Uint8Array(await new Response(body).arrayBuffer()),jpeg);
+      return {response:()=>new Response('fixture-preview')};
+    }};
+  }};}};
+  for (const [url, headers] of [[path,viewer],[internal,h]]) {
+    const preview = await call(url,headers);
+    assert.equal(preview.status,200);
+    assert.equal(preview.headers.get('content-type'),'image/webp');
+    assert.equal(preview.headers.get('cache-control'),'private, no-store');
+    assert.equal(await preview.text(),'fixture-preview');
+    assert.equal((await worker.fetch(req(url,'DELETE',null,headers),e)).status,405);
+  }
+  assert.deepEqual(new Uint8Array(await (await call('/api/images/'+id+'/file',viewer)).arrayBuffer()),jpeg);
+});
