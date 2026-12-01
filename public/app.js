@@ -254,7 +254,7 @@
     else if((state.signedIn||$('loginButton').disabled)&&hiddenAt&&Date.now()>pickerUntil)lockApp();
     if(!document.hidden)hiddenAt=0;
   });
-  window.addEventListener('vault-native-lock',()=>{resetSession();});
+  window.addEventListener('vault-native-lock',()=>{lockApp();});
   window.addEventListener('pagehide',()=>{if(state.signedIn)lockApp();});
   window.addEventListener('offline',async()=>{if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;document.querySelectorAll('dialog[open]').forEach(d=>d.close());await readLocal().catch(()=>{});drawAlbums();await load(true);});
   window.addEventListener('online',()=>{if(state.signedIn){networkUI();if(!state.offlineOnly)$('refresh').click();}});

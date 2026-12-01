@@ -27,7 +27,9 @@ android {
         debug { applicationIdSuffix '.debug'; versionNameSuffix '-debug' }
         release {
             if (hasSigning) signingConfig signingConfigs.release
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
         }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }

@@ -2,3 +2,8 @@
 VAULT_SERVICE_TOKEN=replace-with-a-long-random-service-token
 VAULT_VIEW_PASSWORD=choose-a-separate-strong-gallery-password
 VAULT_SESSION_SECRET=replace-with-another-long-random-secret
+
+# Optional: restrict service access to the SHA-256 prefix of VAULT_DEFAULT_LOGIN.
+# Set true ONLY if AI-CODE-CHAT uses that same login (usually shared).
+# VAULT_SERVICE_OWNER_ONLY=true
+# VAULT_DEFAULT_LOGIN=shared

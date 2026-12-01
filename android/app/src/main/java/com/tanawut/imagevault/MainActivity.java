@@ -74,7 +74,7 @@ public final class MainActivity extends Activity {
         web=new WebView(this);web.setBackgroundColor(BG);root.addView(web,new FrameLayout.LayoutParams(-1,-1));
         WebView.setWebContentsDebuggingEnabled(false);
         WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(false);s.setAllowContentAccess(false);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setAllowFileAccess(false);s.setAllowContentAccess(false);s.setAllowFileAccessFromFileURLs(false);s.setAllowUniversalAccessFromFileURLs(false);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(false);s.setSupportMultipleWindows(false);s.setMediaPlaybackRequiresUserGesture(true);
         s.setUserAgentString(s.getUserAgentString()+" ImageVaultAndroid/1");s.setSafeBrowsingEnabled(true);
         CookieManager cookies=CookieManager.getInstance();cookies.setAcceptCookie(true);cookies.setAcceptThirdPartyCookies(web,false);
@@ -166,7 +166,7 @@ public final class MainActivity extends Activity {
         retry.setOnClickListener(v->{showCover();loadLockedHome();});
         cover=box;root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
-    @Override protected void onPause(){foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;disposeWeb();}else web.onPause();}}
+    @Override protected void onPause(){foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);disposeWeb();}else web.onPause();}}
     @Override protected void onResume(){super.onResume();foreground=true;if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;

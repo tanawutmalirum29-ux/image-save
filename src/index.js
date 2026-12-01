@@ -11,12 +11,14 @@ const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
 const SESSION_COOKIE = 'image_vault_session';
-const SESSION_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_SECONDS = 2 * 60 * 60;
+const LOGIN_WINDOW_MS=15*60*1000;
+const LOGIN_MAX_FAILURES=5;
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 
 const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(data), {
   status,
-  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...extra },
+  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy':'same-origin', 'referrer-policy':'no-referrer', 'x-frame-options':'DENY', ...extra },
 });
 const utf8 = new TextEncoder();
 const hex = bytes => [...new Uint8Array(bytes)].map(v => v.toString(16).padStart(2, '0')).join('');
@@ -45,28 +47,45 @@ async function signSession(secret, payload) {
   const signature = await crypto.subtle.sign('HMAC', await hmacKey(secret), utf8.encode(body));
   return `${body}.${b64url(signature)}`;
 }
-async function verifySession(request, env) {
-  if (!env.VAULT_SESSION_SECRET) return false;
-  const cookie = request.headers.get('cookie') || '';
-  const token = cookie.split(';').map(x => x.trim()).find(x => x.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1) || '';
-  const [body, sig, extra] = token.split('.');
-  if (!body || !sig || extra) return false;
-  try {
-    const key = await hmacKey(env.VAULT_SESSION_SECRET);
-    const valid = await crypto.subtle.verify('HMAC', key, unb64url(sig), utf8.encode(body));
-    if (!valid) return false;
-    const payload = JSON.parse(new TextDecoder().decode(unb64url(body)));
-    return payload?.sub === 'image-vault-viewer' && Number(payload.exp) > Math.floor(Date.now() / 1000);
-  } catch { return false; }
+async function sessionSecret(env){
+  return hex(await crypto.subtle.sign('HMAC',await hmacKey(env.VAULT_SESSION_SECRET),utf8.encode('vault-session-v2:'+env.VAULT_VIEW_PASSWORD)));
 }
+async function sessionPayload(request,env){
+  if(!env.VAULT_VIEW_PASSWORD||!env.VAULT_SESSION_SECRET)return null;
+  const token=(request.headers.get('cookie')||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(SESSION_COOKIE+'='))?.slice(SESSION_COOKIE.length+1)||'';
+  if(token.length>1024)return null;
+  const [body,sig,extra]=token.split('.');
+  if(!body||!sig||extra)return null;
+  try{
+    if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
+    const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
+    if(p?.sub!=='image-vault-viewer'||!ID_RE.test(p.sid||'')||!Number.isSafeInteger(p.exp)||!Number.isSafeInteger(p.iat)||p.exp<=now||p.iat>now+5||p.exp-p.iat!==SESSION_SECONDS)return null;
+    return p;
+  }catch{return null;}
+}
+async function authCall(env,name,path,body){
+  if(!env.VAULT_AUTH)throw Error('Vault authentication binding missing');
+  return env.VAULT_AUTH.get(env.VAULT_AUTH.idFromName(name)).fetch(new Request('https://vault-auth.internal/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}));
+}
+async function verifySession(request,env){
+  const p=await sessionPayload(request,env);if(!p)return false;
+  const response=await authCall(env,'session:'+p.sid,'check',{exp:p.exp});
+  return response.status===200;
+}
+async function loginGuard(request,env,password){
+  const ip=(request.headers.get('cf-connecting-ip')||'unknown').slice(0,64);
+  const hash=hex(await crypto.subtle.sign('HMAC',await hmacKey(env.VAULT_SESSION_SECRET),utf8.encode('vault-login:'+ip)));
+  return authCall(env,'login:'+hash,'attempt',{password});
+}
+const clearCookie=()=>SESSION_COOKIE+'=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0';
 async function viewerOwner(env) {
   const login = String(env.VAULT_DEFAULT_LOGIN || 'shared');
   return hex(await crypto.subtle.digest('SHA-256', utf8.encode(login))).slice(0, 32);
 }
 function serviceAuthorized(request, env) {
   const expected = env.VAULT_SERVICE_TOKEN;
-  const given = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  return !!expected && constantTimeEqual(given, expected);
+  const match = /^Bearer ([^\s]{1,512})$/i.exec(request.headers.get('authorization') || '');
+  return !!expected && !!match && constantTimeEqual(match[1], expected);
 }
 function objectKey(userId, id, mime, createdAt = Date.now()) {
   const ext = MEDIA_TYPES.get(mime);
@@ -124,6 +143,9 @@ function contentResponse(object, download = false, range = null) {
   object.writeHttpMetadata(headers);
   headers.set('etag', object.httpEtag);
   headers.set('cache-control', 'private, no-store');
+  headers.set('cross-origin-resource-policy','same-origin');
+  headers.set('referrer-policy','no-referrer');
+  headers.set('x-frame-options','DENY');
   headers.set('x-content-type-options', 'nosniff');
   headers.set('content-security-policy', "default-src 'none'; sandbox");
   headers.set('content-disposition', `${download ? 'attachment' : 'inline'}; filename="${object.key.split('/').pop()}"`);
@@ -289,6 +311,7 @@ async function handleInternal(request, env, url) {
   const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
   if (!match) return json({ error: 'Not found' }, 404);
   const [, userId, id] = match;
+  if(String(env.VAULT_SERVICE_OWNER_ONLY||'').toLowerCase()==='true'&&userId!==await viewerOwner(env))return json({error:'Service owner not allowed'},403);
   if (id && !ID_RE.test(id)) return json({error:'Invalid ID'},400);
   const isList = !id;
   if (isList && request.method === 'GET') {
@@ -313,17 +336,27 @@ async function handleInternal(request, env, url) {
 
 async function handleViewer(request, env, url) {
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
-  if (!['GET','HEAD'].includes(request.method) && ((request.headers.get('origin') && request.headers.get('origin') !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site')) return json({error:'Forbidden'},403);
+  if (request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)) return json({error:'Forbidden'},403);
   if (url.pathname === '/api/login' && request.method === 'POST') {
-    if (!env.VAULT_VIEW_PASSWORD || !env.VAULT_SESSION_SECRET) return json({ error: 'Viewer authentication is not configured' }, 503);
-    const body = await request.json().catch(() => ({}));
-    if (!constantTimeEqual(body.password, env.VAULT_VIEW_PASSWORD)) return json({ error: 'รหัสผ่านไม่ถูกต้อง' }, 401);
-    const now = Math.floor(Date.now() / 1000);
-    const token = await signSession(env.VAULT_SESSION_SECRET, { sub: 'image-vault-viewer', iat: now, exp: now + SESSION_SECONDS });
-    return json({ ok: true }, 200, { 'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_SECONDS}` });
+    if(!env.VAULT_VIEW_PASSWORD||!env.VAULT_SESSION_SECRET||!env.VAULT_AUTH)return json({error:'Viewer authentication is not configured'},503);
+    if(Number(request.headers.get('content-length')||0)>4096)return json({error:'Invalid login request'},413);
+    let total=0,parts=[];
+    const reader=request.body?.getReader();
+    if(reader){try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>4096){await reader.cancel();return json({error:'Invalid login request'},413);}parts.push(value);}}finally{reader.releaseLock();}}
+    let password='';
+    try{const raw=new Uint8Array(total);let at=0;for(const part of parts){raw.set(part,at);at+=part.byteLength;}const body=JSON.parse(new TextDecoder().decode(raw));if(typeof body.password==='string'&&body.password.length<=1024)password=body.password;}catch{}
+    const gate=await loginGuard(request,env,password);
+    if(!gate.ok)return gate;
+    const now=Math.floor(Date.now()/1000),sid=crypto.randomUUID(),exp=now+SESSION_SECONDS;
+    const token=await signSession(await sessionSecret(env),{sub:'image-vault-viewer',sid,iat:now,exp});
+    const created=await authCall(env,'session:'+sid,'create',{exp});
+    if(!created.ok)return json({error:'ไม่สามารถสร้างเซสชันได้'},503);
+    return json({ok:true},200,{'set-cookie':SESSION_COOKIE+'='+token+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+SESSION_SECONDS});
   }
-  if (url.pathname === '/api/logout' && request.method === 'POST') {
-    return json({ ok: true }, 200, { 'set-cookie': `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0` });
+  if(url.pathname==='/api/logout'&&request.method==='POST'){
+    const p=await sessionPayload(request,env);
+    if(p){const revoked=await authCall(env,'session:'+p.sid,'revoke',{exp:p.exp});if(!revoked.ok)return json({error:'ไม่สามารถยกเลิกเซสชันได้'},503,{'set-cookie':clearCookie()});}
+    return json({ok:true},200,{'set-cookie':clearCookie()});
   }
   if (!(await verifySession(request, env))) return json({ error: 'ต้องเข้าสู่ระบบก่อน' }, 401);
   const owner = await viewerOwner(env);
@@ -382,6 +415,53 @@ async function bucketUsage(bucket) {
   return total;
 }
 // All write routes use one global Durable Object per bucket, not one per user.
+// Per-IP login and per-session state, kept outside the R2 media quota.
+// Objects are reached only via the binding; no public routing exposes these methods.
+export class VaultAuth {
+  constructor(ctx,env){this.storage=ctx.storage;this.env=env;this.tail=Promise.resolve();}
+  fetch(request){
+    const result=this.tail.then(()=>this.handle(request));
+    this.tail=result.catch(()=>{});
+    return result;
+  }
+  async handle(request){
+    if(request.method!=='POST')return json({error:'Method not allowed'},405);
+    const route=new URL(request.url).pathname, body=await request.json(),now=Date.now();
+    if(route==='/attempt'){
+      if(!this.env.VAULT_VIEW_PASSWORD)return json({error:'Authentication not configured'},503);
+      const saved=await this.storage.get('attempt');
+      const row=saved&&saved.until>now?saved:{count:0,until:now+LOGIN_WINDOW_MS};
+      if(row.count>=LOGIN_MAX_FAILURES)return json({error:'ลองรหัสผ่านเกินกำหนด กรุณารอ 15 นาที'},429,{'retry-after':String(Math.ceil((row.until-now)/1000))});
+      if(typeof body.password==='string'&&constantTimeEqual(body.password,this.env.VAULT_VIEW_PASSWORD)){
+        await this.storage.delete('attempt');await this.storage.deleteAlarm();return json({ok:true});
+      }
+      row.count++;await this.storage.put('attempt',row);await this.storage.setAlarm(row.until);
+      return json({error:'รหัสผ่านไม่ถูกต้อง'},401);
+    }
+    if(!Number.isSafeInteger(body.exp))return json({error:'Invalid session'},400);
+    if(route==='/create'){
+      if(body.exp*1000<=now||body.exp*1000>now+(SESSION_SECONDS+5)*1000)return json({error:'Invalid session expiry'},400);
+      await this.storage.put('session',body.exp);await this.storage.setAlarm(body.exp*1000);
+      return json({ok:true});
+    }
+    if(route==='/check'){
+      const exp=await this.storage.get('session');
+      return exp===body.exp&&exp*1000>now?json({ok:true}):json({error:'Unauthorized'},401);
+    }
+    if(route==='/revoke'){await this.storage.delete('session');await this.storage.deleteAlarm();return json({ok:true});}
+    return json({error:'Not found'},404);
+  }
+  async alarm(){
+    // Serialize cleanup with requests; never delete a newer attempt/session.
+    const result=this.tail.then(async()=>{
+      const attempt=await this.storage.get('attempt'),exp=await this.storage.get('session'),now=Date.now();
+      if(attempt&&attempt.until>now){await this.storage.setAlarm(attempt.until);return;}
+      if(exp&&exp*1000>now){await this.storage.setAlarm(exp*1000);return;}
+      await this.storage.deleteAll();
+    });
+    this.tail=result.catch(()=>{});return result;
+  }
+}
 export class VaultQuota {
   constructor(ctx,env){this.env=env;this.tail=Promise.resolve();}
   fetch(request){
@@ -418,7 +498,7 @@ export class VaultQuota {
       return json({error:'Not found'},404);
     }catch(e){
       if(e instanceof QuotaExceeded)return json({error:e.message,code:'STORAGE_FULL'},507);
-      console.error('quota request failed',e?.message);return json({error:'ไม่สามารถตรวจสอบหรือบันทึกพื้นที่คลังได้'},503);
+      console.error('quota request failed');return json({error:'ไม่สามารถตรวจสอบหรือบันทึกพื้นที่คลังได้'},503);
     }
   }
 }
@@ -432,6 +512,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
+      if((url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/'))&&url.protocol!=='https:')return json({error:'HTTPS required'},403);
+      if(url.pathname.startsWith('/api/')&&(request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)))return json({error:'Forbidden'},403);
       if(isQuotaRoute(request,url)){
         const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):await verifySession(request,env);
         if(!authorized)return json({error:'Unauthorized'},401);
@@ -448,7 +530,7 @@ export default {
       headers.set('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
       return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
     } catch (error) {
-      console.error('image-save request failed', error?.message || error);
+      console.error('image-save request failed');
       return json({ error: 'เกิดข้อผิดพลาดภายในระบบคลังภาพ' }, 500);
     }
   },

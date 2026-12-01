@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { VaultQuota } from '../src/index.js';
+import worker, { VaultQuota, VaultAuth } from '../src/index.js';
 
 function fakeBucket() {
   const values = new Map();
@@ -33,7 +33,17 @@ function fakeBucket() {
     values,
   };
 }
-const env = () => { const e=({ IMAGE_BUCKET: fakeBucket(), VAULT_SERVICE_TOKEN: 'test-service-token', VAULT_VIEW_PASSWORD: 'gallery-password', VAULT_SESSION_SECRET: 'a-long-session-secret-for-unit-tests', ASSETS: { async fetch() { return new Response('asset'); } } });const quota=new VaultQuota({},e);e.VAULT_QUOTA={idFromName:x=>x,get:()=>quota};return e; };
+function fakeAuth(env){
+  const objects=new Map();
+  return {idFromName:x=>x,get(id){
+    if(!objects.has(id)){
+      const m=new Map(),storage={get:async k=>m.get(k),put:async(k,v)=>m.set(k,structuredClone(v)),delete:async k=>m.delete(k),deleteAll:async()=>m.clear(),setAlarm:async()=>{},deleteAlarm:async()=>{}};
+      objects.set(id,new VaultAuth({storage},env));
+    }
+    return objects.get(id);
+  }};
+}
+const env = () => { const e=({ IMAGE_BUCKET: fakeBucket(), VAULT_SERVICE_TOKEN: 'test-service-token', VAULT_VIEW_PASSWORD: 'gallery-password', VAULT_SESSION_SECRET: 'a-long-session-secret-for-unit-tests', ASSETS: { async fetch() { return new Response('asset'); } } });const quota=new VaultQuota({},e);e.VAULT_QUOTA={idFromName:x=>x,get:()=>quota};e.VAULT_AUTH=fakeAuth(e);return e; };
 const req = (path, method = 'GET', body = null, headers = {}) => new Request('https://vault.test' + path, { method, ...(body !== null ? { body } : {}), headers });
 
  test('internal service API uploads, verifies, lists and reads a private image', async () => {
@@ -148,4 +158,33 @@ test('service video, quota status, repeat at capacity and rejection of new write
   assert.equal((await call(base+'/'+id,'PUT',bytes)).status,201);
   assert.equal((await call(base+'/22345678-1234-1234-1234-123456789abc','PUT',bytes)).status,507);
   assert.equal((await (await call('/internal/v1/storage')).json()).remainingBytes,0);
+});
+
+test('security: login throttling, password rotation, session revocation, and cross-site requests',async()=>{
+  const e=env(),ip={'cf-connecting-ip':'192.0.2.10'};
+  for(let i=0;i<5;i++)assert.equal((await worker.fetch(req('/api/login','POST',JSON.stringify({password:'bad'}),ip),e)).status,401);
+  const blocked=await worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD}),ip),e);
+  assert.equal(blocked.status,429);assert.ok(Number(blocked.headers.get('retry-after'))>0);
+  const login=()=>worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD}),{'cf-connecting-ip':'192.0.2.11'}),e);
+  const l=await login();assert.equal(l.status,200);assert.match(l.headers.get('set-cookie'),/SameSite=Strict/);assert.match(l.headers.get('set-cookie'),/Max-Age=7200/);
+  const cookie=l.headers.get('set-cookie').split(';')[0];
+  assert.equal((await worker.fetch(req('/api/session','GET',null,{cookie}),e)).status,200);
+  assert.equal((await worker.fetch(req('/api/images','GET',null,{cookie,'sec-fetch-site':'cross-site'}),e)).status,403);
+  assert.equal((await worker.fetch(req('/api/logout','POST',null,{cookie}),e)).status,200);
+  assert.equal((await worker.fetch(req('/api/session','GET',null,{cookie}),e)).status,401);
+  const l2=await login(),cookie2=l2.headers.get('set-cookie').split(';')[0];
+  e.VAULT_VIEW_PASSWORD='new-password';
+  assert.equal((await worker.fetch(req('/api/session','GET',null,{cookie:cookie2}),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/login','POST','x'.repeat(4097)),e)).status,413);
+  assert.equal((await worker.fetch(new Request('http://vault.test/api/images'),e)).status,403);
+});
+test('security: optional owner scope, strict bearer and private media',async()=>{
+  const e=env();e.VAULT_SERVICE_OWNER_ONLY='true';
+  const owner='a'.repeat(32),path='/internal/v1/users/'+owner+'/images';
+  assert.equal((await worker.fetch(req(path,'GET',null,{authorization:e.VAULT_SERVICE_TOKEN}),e)).status,401);
+  assert.equal((await worker.fetch(req(path,'GET',null,{authorization:'Bearer '+e.VAULT_SERVICE_TOKEN}),e)).status,403);
+  const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('shared')))).map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,32);
+  assert.equal((await worker.fetch(req('/internal/v1/users/'+actual+'/images','GET',null,{authorization:'Bearer '+e.VAULT_SERVICE_TOKEN}),e)).status,200);
+  delete e.VAULT_AUTH;
+  assert.equal((await worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD})),e)).status,503);
 });
