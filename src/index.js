@@ -447,6 +447,8 @@ async function handleViewer(request, env, url) {
   if(url.pathname==='/api/background-upload'&&request.method==='POST'){
     const p=await uploadTicket(request,env);
     if(!p)return json({error:'Upload ticket expired or invalid'},401);
+    if(await env.IMAGE_BUCKET.head(uploadRoot(p)+'cancelled'))return json({error:'Upload cancelled'},410);
+    if((await env.IMAGE_BUCKET.list({prefix:uploadRoot(p)+'part-',limit:1})).objects.length)return json({error:'Use resumable upload endpoint'},409);
     if(request.headers.get('content-type')!==p.mime||Number(request.headers.get('content-length'))!==p.size)return json({error:'Upload metadata mismatch'},400);
     if(await getObjectKey(env.IMAGE_BUCKET,p.owner,p.id))return json({error:'Upload already completed'},409);
     if(p.album&&!(await env.IMAGE_BUCKET.head(albumKey(p.owner,p.album))))return json({error:'ไม่พบอัลบั้ม'},404);

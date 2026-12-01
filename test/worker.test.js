@@ -232,6 +232,7 @@ test('resumable chunks report confirmed offset, reject unauthorized access, fini
   assert.equal((await call(u,'part',0,bytes.slice(0,1024*1024))).status,200);
   assert.equal((await call(u,'cancel')).status,200);
   assert.equal((await call(u,'status')).status,410);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{'x-vault-upload-ticket':u,'content-length':String(bytes.length),'content-type':'image/png'}),e)).status,410);
   assert.equal((await call(t,'finish')).status,409);
   assert.equal((await call(t,'part',1,bytes.slice(1024*1024))).status,200);
   const finished=await call(t,'finish');assert.equal(finished.status,201);const item=await finished.json();
