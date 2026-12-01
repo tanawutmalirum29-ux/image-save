@@ -281,3 +281,45 @@ test('multipart v2 accepts GB-sized tickets, reserves quota, resumes, aborts and
   assert.equal(download.status,206);assert.deepEqual(new Uint8Array(await download.arrayBuffer()),tail);
   assert.match(download.headers.get('content-disposition'),/renamed.mp4/);
 });
+
+test('dynamic quota preserves default, supports explicit paid capacity and reports real remaining upload budget',async()=>{
+  const e=env();
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const storage=()=>worker.fetch(req('/api/storage','GET',null,{cookie}),e);
+  const issue=size=>worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({protocol:2,files:[{name:'large.mp4',mime:'video/mp4',size}]}),{cookie}),e);
+  const call=(ticket,action)=>worker.fetch(req('/api/background-upload-chunks?action='+action,'POST',null,{'x-vault-upload-ticket':ticket}),e);
+  const defaults=await (await storage()).json();
+  assert.equal(defaults.limitBytes,9_990_000_000);
+  assert.equal(defaults.reserveBytes,10_000_000);
+  assert.ok(defaults.maxUploadBytes>9_989_000_000);
+  assert.ok(defaults.maxUploadBytes<defaults.limitBytes);
+  assert.equal((await issue(defaults.maxUploadBytes)).status,200);
+  assert.equal((await issue(defaults.maxUploadBytes+1)).status,400);
+  assert.equal((await issue(20_000_000_000)).status,400);
+  e.VAULT_STORAGE_LIMIT_BYTES='50000000000';
+  const expanded=await (await storage()).json();
+  assert.equal(expanded.limitBytes,50_000_000_000);
+  assert.equal(expanded.reserveBytes,0);
+  assert.equal(expanded.multipartMaxBytes,16*1024*1024*10_000);
+  assert.ok(expanded.maxUploadBytes>49_000_000_000);
+  const issued=await issue(20_000_000_000);assert.equal(issued.status,200);
+  const ticket=(await issued.json()).tickets[0].ticket;
+  assert.equal((await call(ticket,'status')).status,200);
+  const reserved=await (await storage()).json();
+  assert.ok(reserved.remainingBytes<30_000_000_000);
+  assert.equal(reserved.usedBytes,20_000_000_000+Math.max(128*1024,Math.ceil(20_000_000_000/(16*1024*1024))*128+4096));
+  assert.ok(reserved.maxUploadBytes<reserved.remainingBytes);
+  // A quota change must not prevent cancellation of an already signed upload.
+  e.VAULT_STORAGE_LIMIT_BYTES='9990000000';
+  assert.equal((await call(ticket,'cancel')).status,200);
+  assert.equal((await call(ticket,'status')).status,410);
+  e.VAULT_STORAGE_LIMIT_BYTES='1000000000000';
+  const large=await (await storage()).json();
+  assert.equal(large.maxUploadBytes,large.multipartMaxBytes);
+  assert.equal((await issue(large.multipartMaxBytes)).status,200);
+  assert.equal((await issue(large.multipartMaxBytes+1)).status,400);
+  e.VAULT_STORAGE_LIMIT_BYTES='invalid';
+  assert.equal((await storage()).status,503);
+  assert.equal((await issue(100)).status,503);
+});

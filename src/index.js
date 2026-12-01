@@ -5,12 +5,40 @@ const IMAGE_TYPES = new Map([
 ]);
 const VIDEO_TYPES = new Map([['video/mp4','mp4'],['video/webm','webm'],['video/quicktime','mov']]);
 const MEDIA_TYPES = new Map([...IMAGE_TYPES,...VIDEO_TYPES]);
-const STORAGE_LIMIT = 9_990_000_000;
+const DEFAULT_STORAGE_LIMIT = 9_990_000_000;
 const FREE_STORAGE = 10_000_000_000;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // legacy buffered endpoint
-const MAX_MULTIPART_BYTES = 9_989_000_000;
 const MULTIPART_CHUNK = 16 * 1024 * 1024;
+const MULTIPART_MAX_PARTS = 10_000; // Cloudflare R2 multipart protocol limit
+const MAX_MULTIPART_BYTES = MULTIPART_CHUNK * MULTIPART_MAX_PARTS;
 const MULTIPART_RESERVE = 128 * 1024;
+const MULTIPART_INIT_OVERHEAD = 4096;
+// Default protects the free storage allowance. Paid capacity is an explicit owner setting.
+function storageLimit(env) {
+  const raw=env.VAULT_STORAGE_LIMIT_BYTES;
+  if(raw===undefined||raw===null||raw==='')return DEFAULT_STORAGE_LIMIT;
+  if(!/^\d+$/.test(String(raw)))throw Error('Invalid VAULT_STORAGE_LIMIT_BYTES');
+  const n=Number(raw);
+  if(!Number.isSafeInteger(n)||n<1)throw Error('Invalid VAULT_STORAGE_LIMIT_BYTES');
+  return n;
+}
+function multipartReserve(size){
+  // Include enough space for growing part ETag metadata; preserve alpha.7 reservations.
+  return Math.max(MULTIPART_RESERVE,Math.ceil(size/MULTIPART_CHUNK)*128+MULTIPART_INIT_OVERHEAD);
+}
+function maxMultipartForBudget(budget){
+  let low=0,high=Math.min(MAX_MULTIPART_BYTES,Math.max(0,budget));
+  while(low<high){
+    const mid=low+Math.ceil((high-low)/2);
+    if(mid+multipartReserve(mid)+MULTIPART_INIT_OVERHEAD<=budget)low=mid;
+    else high=mid-1;
+  }
+  return low;
+}
+function storageInfo(env,usedBytes){
+  const limitBytes=storageLimit(env),remainingBytes=Math.max(0,limitBytes-usedBytes);
+  return {usedBytes,limitBytes,freeBytes:FREE_STORAGE,reserveBytes:Math.max(0,FREE_STORAGE-limitBytes),remainingBytes,multipartMaxBytes:MAX_MULTIPART_BYTES,maxUploadBytes:maxMultipartForBudget(remainingBytes)};
+}
 const MULTIPART_TTL = 6 * 60 * 60;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
@@ -344,7 +372,7 @@ async function handleInternal(request, env, url) {
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
   if (url.pathname === '/internal/v1/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
-    return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
+    return json(storageInfo(env,usedBytes));
   }
   const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
   if (!match) return json({ error: 'Not found' }, 404);
@@ -382,7 +410,15 @@ async function multipartUpload(request,env,url,p){
   const key=objectKey(p.owner,p.id,p.mime,p.createdAt),stateKey=multipartStateKey(p),count=Math.ceil(p.size/MULTIPART_CHUNK);
   const existing=await raw.get(stateKey);
   let state=existing?await existing.json():null;
-  const save=async row=>{await raw.put(stateKey,JSON.stringify(row),{httpMetadata:{contentType:'application/json'},customMetadata:{reservedBytes:String(row.status==='active'?p.size+MULTIPART_RESERVE:0)}});state=row;};
+  const save=async row=>{
+    const body=JSON.stringify(row),stateBytes=utf8.encode(body).byteLength;
+    // bucketUsage already counts the state object's bytes. Keep the active
+    // reservation constant as the part list grows, rather than double-counting it.
+    const overhead=multipartReserve(p.size);
+    if(row.status==='active'&&stateBytes>overhead)throw Error('Multipart state exceeds reservation');
+    const reserved=row.status==='active'?p.size+overhead-stateBytes:0;
+    await raw.put(stateKey,body,{httpMetadata:{contentType:'application/json'},customMetadata:{reservedBytes:String(reserved)}});state=row;
+  };
   const completed=await raw.head(key);
   async function finishIndex(){
     if(!completed||completed.size!==p.size)return json({error:'Stored size mismatch'},502);
@@ -406,7 +442,7 @@ async function multipartUpload(request,env,url,p){
   if(!state){
     if(action!=='status')return json({error:'Initialize upload first'},409);
     if(p.album&&!(await bucket.head(albumKey(p.owner,p.album))))return json({error:'Album no longer exists'},404);
-    await env.checkQuota(p.size+MULTIPART_RESERVE+4096);
+    await env.checkQuota(p.size+multipartReserve(p.size)+MULTIPART_INIT_OVERHEAD);
     const upload=await raw.createMultipartUpload(key,{httpMetadata:{contentType:p.mime,cacheControl:'private, max-age=300'},customMetadata:{mime:p.mime,name:p.name,createdAt:String(p.createdAt),archivedAt:String(Date.now()),provider:'manual',multipart:'1'}});
     try{await save({status:'active',key,uploadId:upload.uploadId,parts:[]});}catch(e){try{await upload.abort();}catch{}throw e;}
   }
@@ -542,7 +578,7 @@ async function handleViewer(request, env, url) {
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
-    return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
+    return json(storageInfo(env,usedBytes));
   }
   if (url.pathname === '/api/albums' || url.pathname.startsWith('/api/albums/')) return handleAlbums(request,env,url,owner);
   if(url.pathname==='/api/upload-tickets'&&request.method==='POST'){
@@ -552,10 +588,10 @@ async function handleViewer(request, env, url) {
     const album=body?.album||'',files=body?.files;
     if(!Array.isArray(files)||!files.length||files.length>30)return json({error:'เลือกได้สูงสุด 30 ไฟล์ต่อชุด'},400);
     if(album&&(!ID_RE.test(album)||!(await env.IMAGE_BUCKET.head(albumKey(owner,album)))))return json({error:'ไม่พบอัลบั้ม'},404);
-    const entries=[],modern=body?.protocol===2,max=modern?MAX_MULTIPART_BYTES:MAX_VIDEO_BYTES;
+    const entries=[],modern=body?.protocol===2,max=modern?maxMultipartForBudget(storageLimit(env)):MAX_VIDEO_BYTES;
     for(const f of files){
       const name=renamedName(f?.name,f?.mime);
-      if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>max)return json({error:modern?'ขนาดไฟล์เกินพื้นที่คลัง 9.989 GB หรือชนิดไฟล์ไม่รองรับ':'ขนาดไฟล์เกิน 50 MiB หรือชนิดไฟล์ไม่รองรับ'},400);
+      if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>max)return json({error:modern?'ขนาดไฟล์เกินโควตาคลังหรือข้อจำกัด Multipart หรือชนิดไฟล์ไม่รองรับ':'ขนาดไฟล์เกิน 50 MiB หรือชนิดไฟล์ไม่รองรับ'},400);
       entries.push({sub:modern?'vault-upload-v2':'vault-upload-v1',owner,id:crypto.randomUUID(),name,mime:f.mime,size:f.size,album,createdAt:Date.now(),exp:Math.floor(Date.now()/1000)+(modern?MULTIPART_TTL:7200)});
     }
     return json({tickets:await Promise.all(entries.map(async p=>({ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
@@ -622,6 +658,7 @@ async function bucketUsage(bucket) {
       if(!Number.isSafeInteger(object.size)||object.size<0)throw Error('Invalid R2 size');
       total+=object.size;
       if(object.key.startsWith('pending-uploads/')&&object.key.endsWith('/multipart.json')){const reserve=Number(object.customMetadata?.reservedBytes||0);if(!Number.isSafeInteger(reserve)||reserve<0)throw Error('Invalid reservation');total+=reserve;}
+      if(!Number.isSafeInteger(total))throw Error('Invalid total R2 usage');
     }
     if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid R2 cursor');
     cursor=page.truncated?page.cursor:null;
@@ -710,7 +747,7 @@ export class VaultQuota {
     const storageUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
     const checkQuota=async bytes=>{
       if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('Invalid write size');
-      if((await storageUsage())+bytes>STORAGE_LIMIT)throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอ (จำกัด 9.99 GB)');
+      if(bytes>storageLimit(this.env)-(await storageUsage()))throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอสำหรับการอัปโหลด');
     };
     const bucket={
       get:(...args)=>raw.get(...args),head:(...args)=>raw.head(...args),list:(...args)=>raw.list(...args),

@@ -1,7 +1,7 @@
 package com.tanawut.imagevault;
 import java.util.Locale;
 final class GalleryPolicy {
-    static final long MAX=9_989_000_000L;
+    static final long MAX=5L*1024*1024*1024*1024; // R2 object bound, not the storage quota
     static final int CHUNK=128*1024;
     private GalleryPolicy(){}
     static String extension(String mime){

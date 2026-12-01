@@ -41,3 +41,13 @@ test('service worker selects its own versioned shell cache',async()=>{
   assert.equal(await promise,'shell-response');assert.deepEqual(matched,['/app.js']);assert.equal(opened.length,1);assert.match(opened[0],/^vault-shell-/);
   let handled=false;listeners.fetch({request:{url:'https://vault.test/unknown',method:'GET',mode:'navigate'},respondWith:()=>{handled=true;}});assert.equal(handled,false);
 });
+test('web uses server quota and preserves legacy offline safety',()=>{
+  const app=read('app.js'),html=read('index.html');
+  assert.match(app,/storageProgress'\)\.max=q\.limitBytes/);
+  assert.match(app,/q\.maxUploadBytes/);
+  assert.match(app,/ImageVaultAndroid\/3/);
+  assert.doesNotMatch(app,/file\.size>MAX_UPLOAD|ไฟล์เกิน 9\.989 GB/);
+  assert.match(app,/file\.size>LEGACY_MAX\?await uploadLargeWeb/);
+  assert.match(app,/item\.sizeBytes>LEGACY_MAX/);
+  assert.match(html,/id="uploadLimitHint"/);
+});

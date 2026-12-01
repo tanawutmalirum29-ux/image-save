@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 public final class BackgroundUpload extends Service {
     private static final String CHANNEL="vault_upload";
     private static final int ID=817, CHUNK=16*1024*1024;
-    private static final long MAX=9_989_000_000L;
+    private static final int MAX_PARTS=10_000; // R2 multipart protocol
     static volatile boolean running=false;
     private static volatile BackgroundUpload instance;
     private static volatile Job[] jobs=new Job[0];
@@ -87,7 +87,7 @@ public final class BackgroundUpload extends Service {
         finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0;for(Job j:jobs)if(j.finished)ok++;notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length,0,0,false));stopSelf();});}
     }
     private void process(String origin,Job j)throws Exception{
-        if(j.size<1||j.size>MAX)throw new Permanent(400);
+        if(j.size<1||(j.size-1)/CHUNK+1>MAX_PARTS)throw new Permanent(400);
         JSONObject status=call(origin,j,"status",-1,null);
         if(status.optBoolean("completed")){finish(j);return;}
         if(status.optInt("chunkSize")!=CHUNK)throw new Permanent(400);

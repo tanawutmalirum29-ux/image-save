@@ -7,3 +7,7 @@ VAULT_SESSION_SECRET=replace-with-another-long-random-secret
 # Set true ONLY if AI-CODE-CHAT uses that same login (usually shared).
 # VAULT_SERVICE_OWNER_ONLY=true
 # VAULT_DEFAULT_LOGIN=shared
+
+# Optional explicit storage budget (decimal bytes). Omit for default 9.99 GB.
+# Larger values may incur Cloudflare R2 charges; in production set via wrangler secret put.
+# VAULT_STORAGE_LIMIT_BYTES=50000000000

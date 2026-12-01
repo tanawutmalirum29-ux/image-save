@@ -5,8 +5,9 @@
   const local=window.VaultOffline, localAlbum='@offline';
   let observer,installEvent,pickerUntil=0,hiddenAt=0,videoObserver,previewEpoch=0,previewQueue=[],previewBusy=false,previewStop;
   const nativeAndroid=()=>navigator.userAgent.includes('ImageVaultAndroid/');
-  const modernAndroid=()=>navigator.userAgent.includes('ImageVaultAndroid/2');
-  const MAX_UPLOAD=9_989_000_000, LEGACY_MAX=50*1024*1024;
+  const expandedAndroid=()=>navigator.userAgent.includes('ImageVaultAndroid/3');
+  const modernAndroid=()=>expandedAndroid()||navigator.userAgent.includes('ImageVaultAndroid/2');
+  const LEGACY_MAX=50*1024*1024, ALPHA7_NATIVE_MAX=9_989_000_000; // old APK only
   const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true||navigator.userAgent.includes('ImageVaultAndroid/');
   const localView=()=>state.offlineOnly||state.album===localAlbum;
   function revokeThumbs(){videoObserver?.disconnect();previewEpoch++;previewQueue=[];previewStop?.();observer?.disconnect();for(const url of state.urls.values())URL.revokeObjectURL(url);state.urls.clear();}
@@ -21,11 +22,11 @@
   const video=x=>String(x?.mime||'').startsWith('video/');
   const fileType=f=>f.type||({mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp'}[f.name.split('.').pop().toLowerCase()]||'');
   function clearVideo(){const v=$('viewerVideo');v.pause();v.removeAttribute('src');v.load();hidden('viewerVideo',true);}
-  function fmtGB(n){return (n/1e9).toFixed(3)+' GB';}
+  function fmtGB(n){return n>=1e12?(n/1e12).toFixed(3)+' TB':(n/1e9).toFixed(3)+' GB';}
   async function loadStorage(){
     if(!state.signedIn)return;
-    try{const q=await api('/api/storage');state.storage=q;$('storageLabel').textContent=fmtGB(q.usedBytes)+' / 9.99 GB';$('storageProgress').value=q.usedBytes;$('storageBox').dataset.full=String(q.remainingBytes<=0);$('storageNote').textContent=q.remainingBytes>0?'เหลือ '+fmtGB(q.remainingBytes)+' · สำรอง 10 MB':'พื้นที่เต็ม · ลบไฟล์ก่อนอัปโหลด';}
-    catch(e){if(state.signedIn){state.storage=null;$('storageLabel').textContent='ตรวจสอบไม่ได้';$('storageNote').textContent=e.message;}}
+    try{const q=await api('/api/storage');state.storage=q;$('storageLabel').textContent=fmtGB(q.usedBytes)+' / '+fmtGB(q.limitBytes);$('storageProgress').max=q.limitBytes;$('storageProgress').value=Math.min(q.usedBytes,q.limitBytes);$('storageBox').dataset.full=String(q.remainingBytes<=0);$('storageNote').textContent=q.remainingBytes>0?'เหลือ '+fmtGB(q.remainingBytes)+(q.reserveBytes>0?' · สำรอง '+fmtBytes(q.reserveBytes):''):'พื้นที่เต็ม · ลบไฟล์หรือเพิ่มโควตาก่อนอัปโหลด';$('uploadLimitHint').textContent='PNG, JPEG, WebP, MP4, WebM, MOV · '+(Number.isSafeInteger(q.maxUploadBytes)?'ไฟล์ใหญ่ได้ตามพื้นที่ว่าง (ขณะนี้ '+fmtGB(q.maxUploadBytes)+')':'ขนาดตามพื้นที่ว่างในคลัง');}
+    catch(e){if(state.signedIn){state.storage=null;$('storageLabel').textContent='ตรวจสอบไม่ได้';$('storageNote').textContent=e.message;$('uploadLimitHint').textContent='PNG, JPEG, WebP, MP4, WebM, MOV · ขนาดตามพื้นที่ว่างในคลัง';}}
   }
   const fmtDate=n=>n?new Date(n).toLocaleString('th-TH'):'ไม่ทราบวันที่';
   const hidden=(id,value)=>$(id).classList.toggle('hidden',value);
@@ -162,6 +163,7 @@
     const epoch=state.epoch;state.uploading=true;$('backgroundUpload').disabled=true;$('uploadButton').disabled=true;
     try{
       const files=state.files.map(f=>({name:f.name,mime:fileType(f),size:f.size}));
+      if(modernAndroid()&&!expandedAndroid()&&files.some(f=>f.size>ALPHA7_NATIVE_MAX))throw Error('อัปเดตแอป Android เป็น alpha.8 ขึ้นไปสำหรับไฟล์ขนาดนี้ หรือใช้การอัปโหลดหน้าเว็บ');
       const data=await api('/api/upload-tickets',{method:'POST',body:JSON.stringify({album:$('uploadAlbum').value,files,protocol:modernAndroid()?2:1})});
       if(epoch!==state.epoch) return;
       await new Promise((resolve,reject)=>{
@@ -209,7 +211,7 @@
         message('uploadStatus','กำลังอัปโหลด '+(i+1)+'/'+files.length+' · '+file.name);
         try{
           const mime=fileType(file);if(!['image/png','image/jpeg','image/webp','video/mp4','video/webm','video/quicktime'].includes(mime))throw Error('ไม่รองรับชนิดไฟล์');
-          if(!file.size||file.size>MAX_UPLOAD)throw Error('ไฟล์เกิน 9.989 GB');
+          if(!Number.isSafeInteger(file.size)||file.size<1)throw Error('ขนาดไฟล์ไม่ถูกต้อง');
           const result=file.size>LEGACY_MAX?await uploadLargeWeb(file,mime,album,epoch):await api('/api/images'+(album?'?album='+encodeURIComponent(album):''),{method:'POST',body:file,headers:{'content-type':mime,'x-image-name':encodeURIComponent(file.name)}});
           ok++;if(result.warning)failed.push(file.name+': '+result.warning);
         }catch(e){failed.push(file.name+': '+e.message);retry.push(file);}
@@ -246,7 +248,8 @@
     }
     try{
       const size=Number(item.sizeBytes),offline=localView();
-      if(size<12||size>(modernAndroid()?MAX_UPLOAD:LEGACY_MAX)||!Number.isSafeInteger(size))throw Error('ขนาดไฟล์ไม่รองรับ');
+      if(!Number.isSafeInteger(size)||size<12)throw Error('ขนาดไฟล์ไม่รองรับ');
+      if(!expandedAndroid()&&size>(modernAndroid()?ALPHA7_NATIVE_MAX:LEGACY_MAX))throw Error('อัปเดตแอป Android เพื่อบันทึกไฟล์ขนาดนี้');
       const blob=offline?await local.blob(item.id,item.mime):null;
       if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อกแล้ว');
       started=true;await send('start',{name:item.name,mime:item.mime,size});
