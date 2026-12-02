@@ -51,3 +51,28 @@ test('web uses server quota and preserves legacy offline safety',()=>{
   assert.match(app,/item\.sizeBytes>LEGACY_MAX/);
   assert.match(html,/id="uploadLimitHint"/);
 });
+
+test('gallery shared cover cache is bounded, LRU and clears private data',()=>{
+  const ctx={window:{},Intl};vm.runInNewContext(read('gallery-cache.js'),ctx);
+  const {createCache,key}=ctx.window.VaultGalleryCache,c=createCache(2,10);
+  c.put('a','1234');c.put('b','5678');assert.equal(c.get('a'),'1234');
+  c.put('c','xy');assert.equal(c.get('b'),undefined);assert.equal(c.get('a'),'1234');
+  c.put('d','12345678901');assert.equal(c.get('d'),undefined);
+  assert.equal(key({id:'i',mime:'image/png',sizeBytes:1,archivedAt:2,name:'old'}),key({id:'i',mime:'image/png',sizeBytes:1,archivedAt:2,name:'new'}));
+  c.clear();assert.equal(c.size,0);
+});
+test('gallery sorts and filters the entire collection before slicing visible cards',()=>{
+  const ctx={window:{},Intl};vm.runInNewContext(read('gallery-cache.js'),ctx);
+  const {select}=ctx.window.VaultGalleryCache;
+  const items=Array.from({length:125},(_,i)=>({id:String(i),name:'file'+i,mime:i%2?'video/mp4':'image/png',sizeBytes:i,createdAt:125-i,archivedAt:i}));
+  assert.equal(select(items,{sort:'size-desc'})[0].id,'124');
+  assert.equal(select(items,{sort:'oldest'})[0].id,'124');
+  assert.equal(select(items,{sort:'newest'})[0].id,'0');
+  assert.equal(select(items,{sort:'archived'})[0].id,'124');
+  assert.equal(select(items,{sort:'name-asc'})[2].id,'2');
+  assert.equal(select(items,{type:'video'}).length,62);
+  assert.equal(select(items,{query:'file124'})[0].id,'124');
+  assert.match(read('app.js'),/gallery\.select\(collection/);
+  assert.match(read('app.js'),/clearGallery\(\)/);
+  assert.match(read('sw.js'),/gallery-cache\.js/);
+});

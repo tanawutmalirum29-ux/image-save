@@ -351,6 +351,15 @@ async function handleAlbums(request,env,url,owner) {
       return json({id,name},201);
     }
   }
+  // Lightweight album membership: the client shares the metadata catalog across albums.
+  const membership=/^\/api\/albums\/([0-9a-f-]{36})\/members$/.exec(url.pathname);
+  if(membership&&method==='GET'){
+    const album=membership[1];if(!ID_RE.test(album)||!(await bucket.head(albumKey(owner,album))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const prefix=memberRoot(owner,album),cursor=url.searchParams.get('cursor');
+    const page=await bucket.list({prefix,limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
+    const ids=page.objects.filter(o=>o.customMetadata?.key?.startsWith('users/'+owner+'/images/')).map(o=>o.key.slice(prefix.length,-5)).filter(id=>ID_RE.test(id));
+    return json({ids,cursor:page.truncated?page.cursor:null});
+  }
   const match = /^\/api\/albums\/([0-9a-f-]{36})(?:\/images(?:\/([0-9a-f-]{36}))?)?$/.exec(url.pathname);
   if (!match || !ID_RE.test(match[1]) || (match[2] && !ID_RE.test(match[2]))) return json({error:'Not found'},404);
   const [,album,id] = match;

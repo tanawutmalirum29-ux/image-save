@@ -397,3 +397,18 @@ test('project retention deletes oldest only after successful new upload and pres
   assert.equal((await call(u+'?action=part&index=0','POST',Uint8Array.of(6,7,8),{'content-length':'3'})).status,200);
   const result=await (await call(u+'?action=finish','POST')).json();assert.equal(result.project.versions.length,1);assert.equal(result.project.latestId,big);
 });
+
+test('album member IDs are owner-scoped and avoid reading every media object',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const {id:album}=await (await call('/api/albums','POST','{"name":"Cache"}')).json();
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const {id}=await (await call('/api/images?album='+album,'POST',png,{'content-type':'image/png','x-image-name':'cache.png'})).json();
+  const path='/api/albums/'+album+'/members';
+  assert.equal((await worker.fetch(req(path),e)).status,401);
+  const head=e.IMAGE_BUCKET.head.bind(e.IMAGE_BUCKET);let mediaHeads=0;
+  e.IMAGE_BUCKET.head=async key=>{if(key.includes('/images/'))mediaHeads++;return head(key);};
+  const result=await (await call(path)).json();assert.deepEqual(result.ids,[id]);assert.equal(mediaHeads,0);
+  await call('/api/albums/'+album+'/images/'+id,'DELETE');
+  assert.deepEqual((await (await call(path)).json()).ids,[]);
+});

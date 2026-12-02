@@ -9,6 +9,7 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="stylesheet" href="/style.css">
 <script src="/offline.js" defer></script>
+<script src="/gallery-cache.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -48,7 +49,8 @@
 <div class="heading"><div><div class="eyebrow">YOUR COLLECTION</div><h1 id="collectionTitle">ภาพทั้งหมด</h1><div class="stats"><span id="count">0</span> ภาพที่โหลดแล้ว <span aria-hidden="true">·</span> <span id="bytes">0 B</span></div></div>
 <details class="menu hidden" id="albumMenu"><summary class="icon-button" aria-label="จัดการอัลบั้ม"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="renameAlbum">เปลี่ยนชื่ออัลบั้ม</button><button id="deleteAlbum" class="danger">ลบอัลบั้ม</button></div></details></div>
 <div id="offlineBanner" class="offline-banner hidden"><span id="offlineText"></span><button id="reconnect" class="hidden">เชื่อมต่อ</button></div><div id="storageBox" class="storage-box"><div class="storage-line"><span>พื้นที่คลัง</span><span id="storageLabel">กำลังตรวจสอบ…</span></div><progress id="storageProgress" max="1" value="0"></progress><div id="storageNote" class="muted">กำลังตรวจสอบพื้นที่จากเซิร์ฟเวอร์</div></div>
-<div class="filterbar"><nav class="albums" id="albums" aria-label="อัลบั้ม"></nav><button id="quickAlbum" class="icon-button subtle" aria-label="สร้างอัลบั้ม" title="สร้างอัลบั้ม"><svg><use href="#i-plus"/></svg></button><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="ค้นหาภาพ" aria-label="ค้นหาภาพที่โหลดแล้ว"></label></div>
+<div class="filterbar"><nav class="albums" id="albums" aria-label="อัลบั้ม"></nav><button id="quickAlbum" class="icon-button subtle" aria-label="สร้างอัลบั้ม" title="สร้างอัลบั้ม"><svg><use href="#i-plus"/></svg></button><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="ค้นหาภาพ" aria-label="ค้นหาภาพทั้งอัลบั้ม"></label></div>
+<div class="gallery-controls"><label for="gallerySort">เรียงตาม</label><select id="gallerySort" aria-label="เรียงลำดับไฟล์"><option value="newest">วันที่ใหม่ → เก่า</option><option value="oldest">วันที่เก่า → ใหม่</option><option value="name-asc">ชื่อ A → Z / ก → ฮ</option><option value="name-desc">ชื่อ Z → A / ฮ → ก</option><option value="size-desc">ขนาดใหญ่ → เล็ก</option><option value="size-asc">ขนาดเล็ก → ใหญ่</option><option value="type">ประเภทไฟล์</option><option value="archived">วันที่อัปโหลดล่าสุด</option></select><label for="galleryType">แสดง</label><select id="galleryType"><option value="all">ทั้งหมด</option><option value="image">รูปภาพ</option><option value="video">วิดีโอ</option></select><span id="galleryTotal" class="muted"></span></div>
 <div id="status" class="status" role="status">กำลังโหลดคลังภาพ…</div>
 <section id="grid" class="grid" aria-label="ภาพในคลัง"></section>
 <div id="empty" class="empty hidden"><span class="empty-icon"><svg><use href="#i-vault"/></svg></span><h2 id="emptyTitle">ยังไม่มีภาพ</h2><p id="emptyText">เริ่มจัดเก็บภาพในคลังของคุณ</p><button id="emptyUpload" class="primary">อัปโหลดไฟล์</button></div>
