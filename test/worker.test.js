@@ -369,6 +369,8 @@ test('project file storage keeps latest, supports arbitrary files and requires p
   assert.equal(detail.latestId,b.data.project.latestId);assert.equal(detail.totalBytes,6);
   const get=await call(path+'/files/'+detail.latestId);assert.equal(get.headers.get('content-type'),'application/octet-stream');assert.match(get.headers.get('content-disposition'),/attachment/);assert.deepEqual(new Uint8Array(await get.arrayBuffer()),Uint8Array.of(4,5,6));
   assert.equal((await call(path,'DELETE',JSON.stringify({password:'bad'}))).status,403);
+  assert.equal((await call(path,'DELETE','{}')).status,400);
+  assert.equal((await (await call(path)).json()).versions.length,2);
   assert.equal((await call(path+'/files/'+detail.latestId,'DELETE')).status,200);
   assert.equal((await (await call(path)).json()).latestId,a.data.project.latestId);
   assert.equal((await call(path,'DELETE',JSON.stringify({password:'gallery-password'}))).status,200);

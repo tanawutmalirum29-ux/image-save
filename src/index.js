@@ -670,9 +670,16 @@ async function projectUpload(request,env,url,owner,project,expiry,id){
     if(saved.size!==row.size)throw Error('Project size mismatch');
   }
   // Release reservation before metadata writes. Never prune old files before the new object exists.
+  const recovering=row.status==='active-completed'||!!completed;
+  const savedHead=completed||await raw.head(key);
+  if(!savedHead||savedHead.size!==row.size)throw Error('Project size mismatch');
+  const committedAt=savedHead.uploaded?.getTime?.()||Date.now();
   await save('active-completed',{parts:[]});
-  project.latestId=id;project.updatedAt=Date.now();
-  await writeProject(bucket,owner,project);
+  const prior=project.latestId&&await raw.head(projectFiles(owner,project.id)+project.latestId);
+  if(!recovering||!prior||committedAt>=Number(prior.uploaded?.getTime?.()||0)){
+    project.latestId=id;project.updatedAt=Math.max(project.updatedAt,committedAt);
+    await writeProject(bucket,owner,project);
+  }
   await save('finished',{parts:[]});
   const removed=await pruneProject(bucket,owner,project);
   return json({completed:true,next:count,removed,project:await projectDetails(bucket,owner,project)},201);

@@ -149,7 +149,9 @@ public final class MainActivity extends Activity {
                 try{
                     String session=CookieManager.getInstance().getCookie(url);
                     if(session==null||session.isEmpty())throw new IllegalStateException("กรุณาเข้าสู่ระบบ");
-                    String filename=URLUtil.guessFileName(url,disposition,"application/octet-stream").replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]","_");
+                    String filename=URLUtil.guessFileName(url,disposition,"application/octet-stream");
+                    if(disposition!=null){int marker=disposition.indexOf("filename*=UTF-8''");if(marker>=0)filename=Uri.decode(disposition.substring(marker+17).split(";",2)[0].trim());}
+                    filename=filename.replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]","_");
                     if(filename.isEmpty()||filename.equals(".")||filename.equals(".."))filename="project-file";
                     android.app.DownloadManager.Request request=new android.app.DownloadManager.Request(uri);
                     request.addRequestHeader("Cookie",session);request.setMimeType("application/octet-stream");
