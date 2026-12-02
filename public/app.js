@@ -23,6 +23,7 @@
         if(epoch!==state.epoch||rev!==catalogRevision)throw Error('รายการคลังเปลี่ยนแล้ว');
         if(first===null)first=catalogFingerprint(data.items||[]);
         for(const x of data.items||[])map.set(x.id,x);
+        if(!state.album&&state.loading&&!state.offlineOnly&&sortMode==='newest'&&typeMode==='all'&&!state.query&&map.size<=80){collection=[...map.values()];renderCollection();}
         const next=data.cursor||null;if(next&&next===cursor)throw Error('Invalid catalog cursor');cursor=next;
       }while(cursor);
       if(epoch!==state.epoch||rev!==catalogRevision)throw Error('รายการคลังเปลี่ยนแล้ว');
@@ -169,7 +170,7 @@
       const img=cloudQueue.shift();
       if(!img.isConnected||!state.signedIn||localView()||img.hasAttribute('src'))continue;
       cloudActive++;const epoch=state.epoch;
-      photoCover(img.dataset.cloudThumb,img.dataset.coverKey).then(data=>{if(epoch===state.epoch&&img.isConnected&&state.signedIn)img.src=data;}).catch(()=>{}).finally(()=>{cloudActive--;pumpPhotos();});
+      photoCover(img.dataset.cloudThumb,img.dataset.coverKey).then(data=>{if(epoch===state.epoch&&img.isConnected&&state.signedIn)img.src=data;}).catch(()=>{if(epoch===state.epoch&&img.isConnected&&state.signedIn&&!localView())img.src=imgURL(img.dataset.cloudThumb)+'/file';}).finally(()=>{cloudActive--;pumpPhotos();});
     }
   }
   function mountCloudThumbs(){
