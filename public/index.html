@@ -44,6 +44,7 @@
 <details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="installApp" class="hidden">ติดตั้งแอป</button><button id="syncLocal">เก็บรายการที่โหลดไว้ดูออฟไลน์</button><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ล็อกแอป</button></div></details></div>
 </div></header>
 <main class="wrap">
+<div class="project-nav"><button id="openProjects" type="button"><svg><use href="#i-folder"/></svg> คลังไฟล์โปรเจกต์</button></div>
 <div class="heading"><div><div class="eyebrow">YOUR COLLECTION</div><h1 id="collectionTitle">ภาพทั้งหมด</h1><div class="stats"><span id="count">0</span> ภาพที่โหลดแล้ว <span aria-hidden="true">·</span> <span id="bytes">0 B</span></div></div>
 <details class="menu hidden" id="albumMenu"><summary class="icon-button" aria-label="จัดการอัลบั้ม"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="renameAlbum">เปลี่ยนชื่ออัลบั้ม</button><button id="deleteAlbum" class="danger">ลบอัลบั้ม</button></div></details></div>
 <div id="offlineBanner" class="offline-banner hidden"><span id="offlineText"></span><button id="reconnect" class="hidden">เชื่อมต่อ</button></div><div id="storageBox" class="storage-box"><div class="storage-line"><span>พื้นที่คลัง</span><span id="storageLabel">กำลังตรวจสอบ…</span></div><progress id="storageProgress" max="1" value="0"></progress><div id="storageNote" class="muted">กำลังตรวจสอบพื้นที่จากเซิร์ฟเวอร์</div></div>
@@ -53,6 +54,17 @@
 <div id="empty" class="empty hidden"><span class="empty-icon"><svg><use href="#i-vault"/></svg></span><h2 id="emptyTitle">ยังไม่มีภาพ</h2><p id="emptyText">เริ่มจัดเก็บภาพในคลังของคุณ</p><button id="emptyUpload" class="primary">อัปโหลดไฟล์</button></div>
 <div class="more-row"><button id="more" class="hidden">โหลดเพิ่มเติม</button></div>
 </main></div>
+<dialog id="projectsDialog" class="sheet project-sheet" aria-labelledby="projectsTitle">
+<div class="dialog-head"><h2 id="projectsTitle">คลังไฟล์โปรเจกต์</h2><button type="button" class="icon-button" data-close="projectsDialog" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
+<p class="muted">เวอร์ชันล่าสุดเก็บเสมอ · ประวัติรวมไม่เกิน 100 MB ต่อโปรเจกต์</p>
+<form id="projectCreate"><label for="projectName">สร้างโปรเจกต์</label><div class="project-row"><input id="projectName" maxlength="100" placeholder="ชื่อโปรเจกต์" required><button class="primary">สร้าง</button></div></form>
+<div id="projectStatus" class="upload-status hidden" role="status"></div><div id="projectList" class="project-list"></div>
+<section id="projectDetail" class="hidden"><div class="project-row"><h3 id="projectDetailName"></h3><button id="projectBack" type="button">ย้อนกลับ</button></div>
+<p id="projectUsage" class="muted"></p><progress id="projectUsageBar" max="100000000" value="0"></progress>
+<form id="projectUpload"><label for="projectFile">อัปโหลดเวอร์ชันใหม่ (ทุกประเภทไฟล์)</label><input id="projectFile" type="file" required><p class="muted">ไฟล์เก่าที่เกินโควตาจะถูกลบหลังบันทึกไฟล์ใหม่สำเร็จ</p><button class="primary" type="submit">อัปโหลดเวอร์ชันใหม่</button></form>
+<progress id="projectProgress" value="0" max="1" class="hidden"></progress><div id="projectVersions" class="project-list"></div>
+<form id="projectDelete" class="project-delete"><label for="projectPassword">ยืนยันรหัสผ่านเพื่อลบทั้งโปรเจกต์</label><input id="projectPassword" type="password" autocomplete="current-password" required><button type="submit" class="danger">ลบโปรเจกต์และทุกเวอร์ชัน</button></form></section>
+</dialog>
 <dialog id="actionDialog" class="sheet" aria-labelledby="actionTitle"><form id="actionForm">
 <div class="dialog-head"><h2 id="actionTitle"></h2><button type="button" class="icon-button" data-close="actionDialog" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
 <p id="actionText" class="muted"></p><div id="actionField" class="hidden"><label id="actionLabel" for="actionInput">ชื่ออัลบั้ม</label><input id="actionInput" maxlength="80" autocomplete="off" placeholder="เช่น ภาพส่วนตัว"></div>

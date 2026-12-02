@@ -93,8 +93,11 @@ public final class MainActivity extends Activity {
                 if(picker!=null)picker.onReceiveValue(null);
                 uploadSelection=null;picker=callback;Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");
-                intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/png","image/jpeg","image/webp","video/mp4","video/webm","video/quicktime"});
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);picking=true;pickerStarted=SystemClock.elapsedRealtime();
+                String[] types=params.getAcceptTypes();
+                if(types!=null&&types.length>0&&!java.util.Arrays.asList(types).contains("")&&!java.util.Arrays.asList(types).contains("*/*")){
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/png","image/jpeg","image/webp","video/mp4","video/webm","video/quicktime"});
+                }
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);picking=true;pickerStarted=SystemClock.elapsedRealtime();
                 try{startActivityForResult(intent,PICK);}catch(ActivityNotFoundException ex){picking=false;picker.onReceiveValue(null);picker=null;}
                 return true;
             }
@@ -140,6 +143,23 @@ public final class MainActivity extends Activity {
             });
         }
         web.setDownloadListener((url,agent,disposition,mime,size)->{
+            Uri uri=Uri.parse(url);
+            if(allowed(uri)&&uri.getPath()!=null&&uri.getPath().matches("/api/projects/[0-9a-fA-F-]{36}/files/[0-9a-fA-F-]{36}")&&uri.getQuery()==null){
+                if(Build.VERSION.SDK_INT<29){Toast.makeText(this,"ดาวน์โหลดไฟล์โปรเจกต์ผ่านเว็บสำหรับ Android รุ่นนี้",Toast.LENGTH_LONG).show();return;}
+                try{
+                    String session=CookieManager.getInstance().getCookie(url);
+                    if(session==null||session.isEmpty())throw new IllegalStateException("กรุณาเข้าสู่ระบบ");
+                    String filename=URLUtil.guessFileName(url,disposition,"application/octet-stream").replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]","_");
+                    if(filename.isEmpty()||filename.equals(".")||filename.equals(".."))filename="project-file";
+                    android.app.DownloadManager.Request request=new android.app.DownloadManager.Request(uri);
+                    request.addRequestHeader("Cookie",session);request.setMimeType("application/octet-stream");
+                    request.setTitle(filename);request.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS,filename);
+                    ((android.app.DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(request);
+                    Toast.makeText(this,"กำลังดาวน์โหลดไฟล์ไปยัง Downloads",Toast.LENGTH_SHORT).show();
+                }catch(Exception e){Toast.makeText(this,"เริ่มดาวน์โหลดไม่สำเร็จ",Toast.LENGTH_LONG).show();}
+                return;
+            }
             // Old web versions must not silently export into Downloads.
             Toast.makeText(this,Build.VERSION.SDK_INT<29?"บันทึกเข้าแกลเลอรีรองรับ Android 10 ขึ้นไป":"กรุณาอัปเดตหน้าเว็บ Image Vault ก่อนบันทึกเข้าแกลเลอรี",Toast.LENGTH_LONG).show();
         });

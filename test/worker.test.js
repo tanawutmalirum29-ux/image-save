@@ -351,3 +351,47 @@ test('filename duplicates are skipped before upload, across albums and multipart
   const concurrent=await Promise.all([upload('new.mp4'),upload('new.mp4')]);
   assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,201]);
 });
+
+test('project file storage keeps latest, supports arbitrary files and requires password to delete project',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  assert.equal((await worker.fetch(req('/api/projects'),e)).status,401);
+  const created=await call('/api/projects','POST',JSON.stringify({name:'Test project'}));assert.equal(created.status,201);
+  const {id}=await created.json(),path='/api/projects/'+id;
+  const upload=async(name,bytes)=>{
+    const init=await call(path+'/uploads','POST',JSON.stringify({name,size:bytes.length}));assert.equal(init.status,201);
+    const {uploadId,expiry}=await init.json(),url=path+'/uploads/'+expiry+'/'+uploadId;
+    const part=await call(url+'?action=part&index=0','POST',bytes,{'content-length':String(bytes.length)});assert.equal(part.status,200);
+    const finish=await call(url+'?action=finish','POST');assert.equal(finish.status,201);return {url,data:await finish.json()};
+  };
+  const a=await upload('source.zip',Uint8Array.of(1,2,3)),b=await upload('source.zip',Uint8Array.of(4,5,6));
+  const detail=await (await call(path)).json();assert.equal(detail.versions.length,2);assert.notEqual(a.data.project.latestId,b.data.project.latestId);
+  assert.equal(detail.latestId,b.data.project.latestId);assert.equal(detail.totalBytes,6);
+  const get=await call(path+'/files/'+detail.latestId);assert.equal(get.headers.get('content-type'),'application/octet-stream');assert.match(get.headers.get('content-disposition'),/attachment/);assert.deepEqual(new Uint8Array(await get.arrayBuffer()),Uint8Array.of(4,5,6));
+  assert.equal((await call(path,'DELETE',JSON.stringify({password:'bad'}))).status,403);
+  assert.equal((await call(path+'/files/'+detail.latestId,'DELETE')).status,200);
+  assert.equal((await (await call(path)).json()).latestId,a.data.project.latestId);
+  assert.equal((await call(path,'DELETE',JSON.stringify({password:'gallery-password'}))).status,200);
+  assert.equal((await call(path)).status,404);assert.equal((await (await call('/api/projects')).json()).projects.length,0);
+});
+test('project retention deletes oldest only after successful new upload and preserves an oversized latest file',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const {id}=await (await call('/api/projects','POST','{"name":"Retention"}')).json(),path='/api/projects/'+id;
+  // Simulate old large objects via R2 metadata sizes (without allocating 100 MB in test RAM).
+  const prefix=[...e.IMAGE_BUCKET.values.keys()].find(k=>k.endsWith('/'+id+'/project.json')).replace('project.json','files/');
+  const oldest=crypto.randomUUID(),newer=crypto.randomUUID();
+  await e.IMAGE_BUCKET.put(prefix+oldest,Uint8Array.of(1),{customMetadata:{name:'old.zip',createdAt:'1'}});
+  await e.IMAGE_BUCKET.put(prefix+newer,Uint8Array.of(2),{customMetadata:{name:'newer.zip',createdAt:'2'}});
+  const base=e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);
+  e.IMAGE_BUCKET.list=async options=>{const p=await base(options);for(const o of p.objects)if(o.key===prefix+oldest||o.key===prefix+newer)o.size=60_000_000;return p;};
+  const {uploadId,expiry}=await (await call(path+'/uploads','POST','{"name":"latest.zip","size":3}')).json(),url=path+'/uploads/'+expiry+'/'+uploadId;
+  assert.equal((await (await call(path)).json()).versions.length,2);
+  assert.equal((await call(url+'?action=part&index=0','POST',Uint8Array.of(3,4,5),{'content-length':'3'})).status,200);
+  const finish=await call(url+'?action=finish','POST');assert.equal(finish.status,201);
+  const d=(await finish.json()).project;assert.equal(d.versions.length,2);assert.equal(d.versions[0].id,uploadId);assert.equal(await e.IMAGE_BUCKET.head(prefix+oldest),null);
+  const {uploadId:big,expiry:exp}=await (await call(path+'/uploads','POST','{"name":"big.zip","size":3}')).json(),u=path+'/uploads/'+exp+'/'+big;
+  const previous=e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);e.IMAGE_BUCKET.list=async options=>{const p=await previous(options);for(const o of p.objects)if(o.key===prefix+big)o.size=101_000_000;return p;};
+  assert.equal((await call(u+'?action=part&index=0','POST',Uint8Array.of(6,7,8),{'content-length':'3'})).status,200);
+  const result=await (await call(u+'?action=finish','POST')).json();assert.equal(result.project.versions.length,1);assert.equal(result.project.latestId,big);
+});

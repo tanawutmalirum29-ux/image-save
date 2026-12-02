@@ -316,6 +316,85 @@
   $('saveLocal').onclick=()=>{const x=state.items.find(i=>i.id===state.view);if(!x)return;if(x.sizeBytes>LEGACY_MAX){toast('คลังออฟไลน์แบบเข้ารหัสรองรับสูงสุด 50 MiB · ใช้บันทึกลงเครื่องแทน');return;}action({title:'เก็บไว้ดูออฟไลน์',text:'ดาวน์โหลดไฟล์ต้นฉบับเข้าคลังที่เข้ารหัสในเครื่อง',button:'บันทึก',run:()=>saveCopies([x])});};
   $('syncLocal').onclick=()=>{const items=[...state.items];action({title:'เก็บรายการที่โหลดไว้ดูออฟไลน์',text:items.length+' ไฟล์ · จำกัดพื้นที่ในเครื่อง 1 GB ไม่รวมโควตาคลาวด์',button:'บันทึก',run:()=>saveCopies(items)});};
   $('removeLocal').onclick=()=>{const id=state.view;action({title:'ลบสำเนาในเครื่อง?',text:'ไฟล์บนคลาวด์จะยังคงอยู่',button:'ลบสำเนา',danger:true,run:async()=>{await local.remove(id);await readLocal();closeDialog('viewer');await load(true);toast('ลบสำเนาแล้ว');}});};
+
+  let currentProject='',projectBusy=false;
+  const projectPath=id=>'/api/projects/'+encodeURIComponent(id);
+  const projectNode=(tag,txt,cls)=>{const el=document.createElement(tag);if(txt!==undefined)el.textContent=txt;if(cls)el.className=cls;return el;};
+  function projectButton(txt,fn,cls){const b=projectNode('button',txt,cls);b.type='button';b.onclick=fn;return b;}
+  function projectStatus(txt=''){message('projectStatus',txt);}
+  function projectSetBusy(b){projectBusy=b;lockDialog('projectsDialog',b);for(const el of $('projectsDialog').querySelectorAll('button,input'))el.disabled=b;}
+  async function projectTask(fn){
+    if(projectBusy||!state.signedIn||state.offlineOnly)return;
+    const epoch=state.epoch;projectSetBusy(true);projectStatus();
+    try{await fn();}catch(e){if(epoch===state.epoch)projectStatus(e.message);}
+    finally{projectSetBusy(false);}
+  }
+  async function listProjects(){
+    currentProject='';const data=await api('/api/projects');$('projectList').replaceChildren();hidden('projectDetail',true);hidden('projectCreate',false);hidden('projectList',false);
+    for(const p of data.projects){
+      const card=projectNode('article',undefined,'project-card');
+      card.append(projectNode('strong',p.name),projectNode('p',p.count+' เวอร์ชัน · '+fmtBytes(p.totalBytes),'muted'));
+      const actions=projectNode('div',undefined,'project-row');
+      actions.append(projectButton('เปิดโปรเจกต์',()=>projectTask(()=>showProject(p.id))));
+      if(p.latest)actions.append(projectDownload(p.id,p.latest,'โหลดล่าสุด'));
+      card.append(actions);$('projectList').append(card);
+    }
+    if(!data.projects.length)$('projectList').append(projectNode('p','ยังไม่มีโปรเจกต์','muted'));
+  }
+  function projectDownload(id,v,label){
+    const a=projectNode('a',label,'button primary');a.href=projectPath(id)+'/files/'+encodeURIComponent(v.id);a.download=v.name;return a;
+  }
+  async function showProject(id){
+    const p=await api(projectPath(id));currentProject=id;
+    hidden('projectCreate',true);hidden('projectList',true);hidden('projectDetail',false);
+    $('projectDetailName').textContent=p.name;$('projectUsage').textContent=fmtBytes(p.totalBytes)+' / 100 MB · '+p.versions.length+' เวอร์ชัน'+(p.totalBytes>p.limitBytes?' · เก็บเฉพาะไฟล์ล่าสุดที่เกิน 100 MB':'');
+    $('projectUsageBar').value=Math.min(p.totalBytes,p.limitBytes);
+    $('projectVersions').replaceChildren();
+    for(const v of p.versions){
+      const card=projectNode('article',undefined,'project-card');
+      const latest=v.id===p.latestId;
+      card.append(projectNode('strong',(latest?'ล่าสุด · ':'')+v.name),projectNode('p',fmtBytes(v.sizeBytes)+' · '+new Date(v.createdAt).toLocaleString('th-TH'),'muted'));
+      const actions=projectNode('div',undefined,'project-row');
+      actions.append(projectDownload(id,v,latest?'โหลดล่าสุด':'ดาวน์โหลด'),projectButton('ลบไฟล์',()=>{if(confirm('ลบไฟล์ '+v.name+' ถาวร?'))projectTask(async()=>{await api(projectPath(id)+'/files/'+encodeURIComponent(v.id),{method:'DELETE'});await showProject(id);await loadStorage();projectStatus('ลบไฟล์แล้ว');});},'danger'));
+      card.append(actions);$('projectVersions').append(card);
+    }
+    if(!p.versions.length)$('projectVersions').append(projectNode('p','ยังไม่มีไฟล์ในโปรเจกต์','muted'));
+    $('projectPassword').value='';
+  }
+  $('openProjects').onclick=()=>{if(state.offlineOnly||!navigator.onLine){toast('คลังโปรเจกต์ต้องเชื่อมต่ออินเทอร์เน็ต');return;}openDialog('projectsDialog');projectTask(listProjects);};
+  $('projectBack').onclick=()=>projectTask(listProjects);
+  $('projectCreate').onsubmit=e=>{e.preventDefault();projectTask(async()=>{
+    const p=await api('/api/projects',{method:'POST',body:JSON.stringify({name:$('projectName').value})});$('projectName').value='';await showProject(p.id);
+  });};
+  $('projectDelete').onsubmit=e=>{e.preventDefault();if(projectBusy||!currentProject||!confirm('ลบโปรเจกต์และไฟล์ทุกเวอร์ชันถาวร?'))return;
+    const id=currentProject,password=$('projectPassword').value;$('projectPassword').value='';
+    projectTask(async()=>{await api(projectPath(id),{method:'DELETE',body:JSON.stringify({password})});await listProjects();await loadStorage();projectStatus('ลบโปรเจกต์แล้ว');});
+  };
+  $('projectUpload').onsubmit=e=>{e.preventDefault();const file=$('projectFile').files[0],id=currentProject;if(!file||!id)return;
+    projectTask(async()=>{
+      const epoch=state.epoch,progress=$('projectProgress');let path='';
+      hidden('projectProgress',false);progress.max=file.size;progress.value=0;
+      try{
+        const init=await api(projectPath(id)+'/uploads',{method:'POST',body:JSON.stringify({name:file.name,size:file.size})});
+        path=projectPath(id)+'/uploads/'+init.expiry+'/'+init.uploadId;
+        const call=(action,index,body)=>api(path+'?action='+action+(index===undefined?'':'&index='+index),{method:'POST',...(body?{body,headers:{'content-type':'application/octet-stream'}}:{})});
+        const count=Math.ceil(file.size/init.chunkSize);
+        for(let i=0;i<count;i++){
+          if(epoch!==state.epoch)throw Error('แอปถูกล็อก');
+          const end=Math.min(file.size,(i+1)*init.chunkSize);
+          projectStatus('กำลังอัปโหลด '+file.name+' · '+Math.round(i*100/count)+'%');
+          const result=await call('part',i,file.slice(i*init.chunkSize,end));if(result.next!==i+1)throw Error('ยืนยันส่วนไฟล์ไม่สำเร็จ');progress.value=end;
+        }
+        const done=await call('finish');if(!done.completed)throw Error('บันทึกไฟล์ไม่สำเร็จ');
+        path='';$('projectFile').value='';await showProject(id);await loadStorage();projectStatus('บันทึกเวอร์ชันล่าสุดแล้ว · ลบไฟล์เก่า '+done.removed+' ไฟล์');
+      }catch(e){if(path&&epoch===state.epoch&&state.signedIn)try{await api(path+'?action=cancel',{method:'POST'});}catch{}throw e;}
+      finally{hidden('projectProgress',true);}
+    });
+  };
+  $('projectFile').addEventListener('click',()=>{pickerUntil=Date.now()+120000;});
+  for(const type of ['change','cancel'])$('projectFile').addEventListener(type,()=>{pickerUntil=Date.now()+1500;});
+  window.addEventListener('vault-locked',()=>{currentProject='';$('projectList').replaceChildren();$('projectVersions').replaceChildren();$('projectDetailName').textContent='';$('projectUsage').textContent='';$('projectName').value='';$('projectPassword').value='';$('projectFile').value='';projectStatus();hidden('projectDetail',true);});
+
   window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;hidden('installApp',false);});
   $('installApp').onclick=async()=>{closeMenus();if(!installEvent)return;await installEvent.prompt();installEvent=null;hidden('installApp',true);};
   window.addEventListener('appinstalled',()=>{installEvent=null;hidden('installApp',true);});

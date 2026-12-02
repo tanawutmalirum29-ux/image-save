@@ -571,6 +571,190 @@ async function chunkUpload(request,env,url,p){
   }
   return json({error:'Unknown upload action'},400);
 }
+
+const PROJECT_HISTORY_LIMIT=100_000_000;
+const projectRoot=owner=>'users/'+owner+'/projects/';
+const projectKey=(owner,id)=>projectRoot(owner)+id+'/project.json';
+const projectFiles=(owner,id)=>projectRoot(owner)+id+'/files/';
+async function projectListAll(bucket,prefix){
+  const objects=[];let cursor;
+  do{
+    const page=await bucket.list({prefix,limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
+    objects.push(...page.objects);
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid project cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  return objects;
+}
+function projectFilename(value){
+  if(typeof value!=='string'||/[\u0000-\u001f\u007f/\\]/.test(value))return '';
+  const name=value.trim();
+  return name&&name!=='.'&&name!=='..'&&name.length<=180?name:'';
+}
+async function readProject(bucket,owner,id){
+  const obj=await bucket.get(projectKey(owner,id));return obj?obj.json():null;
+}
+async function projectVersions(bucket,owner,project){
+  const rows=await projectListAll(bucket,projectFiles(owner,project.id));
+  return rows.map(o=>({id:o.key.split('/').pop(),name:o.customMetadata?.name||'file',sizeBytes:o.size,createdAt:Number(o.uploaded?.getTime?.()||0),key:o.key})).sort((a,b)=>
+    Number(b.id===project.latestId)-Number(a.id===project.latestId)||b.createdAt-a.createdAt||b.id.localeCompare(a.id));
+}
+async function projectDetails(bucket,owner,project){
+  const versions=await projectVersions(bucket,owner,project);
+  return {...project,latestId:versions[0]?.id||null,totalBytes:versions.reduce((n,v)=>n+v.sizeBytes,0),limitBytes:PROJECT_HISTORY_LIMIT,versions:versions.map(({key,...v})=>v)};
+}
+async function writeProject(bucket,owner,project){
+  await bucket.put(projectKey(owner,project.id),JSON.stringify(project),{httpMetadata:{contentType:'application/json'}});
+}
+async function pruneProject(bucket,owner,project){
+  const versions=await projectVersions(bucket,owner,project);
+  let total=versions.reduce((n,v)=>n+v.sizeBytes,0),removed=0;
+  // Always keep the newest successfully saved version, even if it alone exceeds 100 MB.
+  for(let i=versions.length-1;i>0&&total>PROJECT_HISTORY_LIMIT;i--){
+    await bucket.delete(versions[i].key);total-=versions[i].sizeBytes;removed++;
+  }
+  return removed;
+}
+async function projectUpload(request,env,url,owner,project,expiry,id){
+  const bucket=env.IMAGE_BUCKET,raw=env.rawMultipartBucket;
+  const stateKey='pending-uploads/'+expiry+'/'+owner+'/'+id+'/multipart.json';
+  const key=projectFiles(owner,project.id)+id,action=url.searchParams.get('action');
+  if(!Number.isSafeInteger(expiry)||expiry<=Math.floor(Date.now()/1000))return json({error:'งานอัปโหลดหมดอายุ'},410);
+  const stored=await raw.get(stateKey);if(!stored)return json({error:'ไม่พบงานอัปโหลด'},404);
+  let row=await stored.json();
+  if(row.projectId!==project.id||row.key!==key)return json({error:'ไม่พบงานอัปโหลด'},404);
+  const count=Math.ceil(row.size/MULTIPART_CHUNK);
+  async function save(status,extra={}){
+    row={...row,...extra,status};
+    const body=JSON.stringify(row),overhead=multipartReserve(row.size),size=utf8.encode(body).byteLength;
+    if(status==='active'&&size>overhead)throw Error('Project reservation exceeded');
+    await raw.put(stateKey,body,{customMetadata:{reservedBytes:String(status==='active'?row.size+overhead-size:0)},httpMetadata:{contentType:'application/json'}});
+  }
+  const completed=await raw.head(key);
+  if(row.status==='finished'){
+    if(!completed)return json({error:'ไฟล์ถูกลบแล้ว'},410);
+    if(action==='finish'||action==='status'){
+      const removed=await pruneProject(bucket,owner,project);
+      return json({completed:true,next:count,removed,project:await projectDetails(bucket,owner,project)});
+    }
+    return json({error:'งานเสร็จแล้ว'},409);
+  }
+  if(row.status!=='active'&&row.status!=='active-completed')return json({error:'งานถูกยกเลิกแล้ว'},410);
+  if(completed){
+    if(action!=='finish'&&action!=='status')return json({error:'ไฟล์บันทึกแล้ว กรุณาตรวจสอบสถานะ'},409);
+    // Recover a completion if the connection failed after R2 completed the file.
+    if(completed.size!==row.size)throw Error('Project size mismatch');
+  }else{
+    const upload=raw.resumeMultipartUpload(key,row.uploadId);
+    if(action==='cancel'){
+      await upload.abort();await save('cancelled',{parts:[]});return json({cancelled:true});
+    }
+    const next=row.parts.length;
+    if(action==='status')return json({next,chunkSize:MULTIPART_CHUNK,completed:false});
+    if(action==='part'){
+      const index=url.searchParams.get('index');
+      if(!/^\d{1,4}$/.test(index||''))return json({error:'Invalid part'},400);
+      const i=Number(index);
+      if(i>=count||i>next)return json({error:'Unexpected part',next},409);
+      if(i<next)return json({next});
+      const size=Math.min(MULTIPART_CHUNK,row.size-i*MULTIPART_CHUNK);
+      if(Number(request.headers.get('content-length'))!==size)return json({error:'Invalid part size'},400);
+      const bytes=await request.arrayBuffer();if(bytes.byteLength!==size)return json({error:'Invalid part size'},400);
+      const part=await upload.uploadPart(i+1,bytes);
+      await save('active',{parts:[...row.parts,{partNumber:part.partNumber,etag:part.etag}]});
+      return json({next:i+1});
+    }
+    if(action!=='finish')return json({error:'Unknown upload action'},400);
+    if(next!==count)return json({error:'Missing parts',next},409);
+    const saved=await upload.complete(row.parts);
+    if(saved.size!==row.size)throw Error('Project size mismatch');
+  }
+  // Release reservation before metadata writes. Never prune old files before the new object exists.
+  await save('active-completed',{parts:[]});
+  project.latestId=id;project.updatedAt=Date.now();
+  await writeProject(bucket,owner,project);
+  await save('finished',{parts:[]});
+  const removed=await pruneProject(bucket,owner,project);
+  return json({completed:true,next:count,removed,project:await projectDetails(bucket,owner,project)},201);
+}
+async function handleProjects(request,env,url,owner){
+  const bucket=env.IMAGE_BUCKET,method=request.method,root='/api/projects';
+  if(url.pathname===root){
+    if(method==='GET'){
+      const rows=(await projectListAll(bucket,projectRoot(owner))).filter(o=>o.key.endsWith('/project.json'));
+      const projects=[];
+      for(const o of rows){const obj=await bucket.get(o.key);if(obj){const p=await obj.json();const detail=await projectDetails(bucket,owner,p);const {versions,...summary}=detail;projects.push({...summary,latest:versions[0]||null,count:versions.length});}}
+      return json({projects:projects.sort((a,b)=>b.updatedAt-a.updatedAt)});
+    }
+    if(method==='POST'){
+      const body=await request.text();if(body.length>4096)return json({error:'Invalid project'},400);
+      let data;try{data=JSON.parse(body);}catch{return json({error:'Invalid project'},400);}
+      const name=safeText(data?.name,100);if(!name)return json({error:'กรุณาตั้งชื่อโปรเจกต์'},400);
+      const p={id:crypto.randomUUID(),name,createdAt:Date.now(),updatedAt:Date.now(),latestId:null};
+      await writeProject(bucket,owner,p);return json(p,201);
+    }
+    return json({error:'Method not allowed'},405);
+  }
+  const parts=url.pathname.slice(root.length+1).split('/'),id=parts[0];
+  if(!ID_RE.test(id))return json({error:'Not found'},404);
+  const project=await readProject(bucket,owner,id);if(!project)return json({error:'ไม่พบโปรเจกต์'},404);
+  if(parts.length===1){
+    if(method==='GET')return json(await projectDetails(bucket,owner,project));
+    if(method==='DELETE'){
+      const body=await request.text();if(body.length>4096)return json({error:'Invalid password'},400);
+      let data;try{data=JSON.parse(body);}catch{return json({error:'กรุณายืนยันรหัสผ่าน'},400);}
+      if(typeof data?.password!=='string'||!data.password)return json({error:'กรุณายืนยันรหัสผ่าน'},400);
+      const guard=await loginGuard(request,env,data.password);
+      if(!guard.ok)return json({error:guard.status===429?'ลองรหัสผ่านเกินกำหนด กรุณารอ 15 นาที':'รหัสผ่านไม่ถูกต้อง'},guard.status===429?429:403);
+      // Delete pending project uploads as well, under the same global write lock.
+      const raw=env.rawMultipartBucket;
+      for(const o of await projectListAll(raw,'pending-uploads/')){
+        if(!o.key.includes('/'+owner+'/')||!o.key.endsWith('/multipart.json'))continue;
+        const obj=await raw.get(o.key);if(!obj)continue;const row=await obj.json();
+        if(row.projectId!==id||!row.key?.startsWith(projectFiles(owner,id)))continue;
+        if(row.status==='active'&&row.uploadId&&!(await raw.head(row.key)))await raw.resumeMultipartUpload(row.key,row.uploadId).abort();
+        await raw.delete(o.key);
+      }
+      for(const o of await projectListAll(bucket,projectFiles(owner,id)))await bucket.delete(o.key);
+      await bucket.delete(projectKey(owner,id));return json({ok:true});
+    }
+  }
+  if(parts.length===2&&parts[1]==='uploads'&&method==='POST'){
+    const raw=env.rawMultipartBucket;
+    const body=await request.text();if(body.length>4096)return json({error:'Invalid upload'},400);
+    let data;try{data=JSON.parse(body);}catch{return json({error:'Invalid upload'},400);}
+    const name=projectFilename(data?.name),size=data?.size;
+    if(!name||!Number.isSafeInteger(size)||size<1||size>MAX_MULTIPART_BYTES)return json({error:'ชื่อหรือขนาดไฟล์ไม่ถูกต้อง'},400);
+    await env.checkQuota(size+multipartReserve(size)+MULTIPART_INIT_OVERHEAD);
+    const uploadId=crypto.randomUUID(),expiry=Math.floor(Date.now()/1000)+MULTIPART_TTL,key=projectFiles(owner,id)+uploadId;
+    const stateKey='pending-uploads/'+expiry+'/'+owner+'/'+uploadId+'/multipart.json';
+    const upload=await raw.createMultipartUpload(key,{httpMetadata:{contentType:'application/octet-stream',cacheControl:'private, no-store'},customMetadata:{name}});
+    const row={status:'active',key,projectId:id,size,name,uploadId:upload.uploadId,parts:[]},encoded=JSON.stringify(row);
+    try{await raw.put(stateKey,encoded,{httpMetadata:{contentType:'application/json'},customMetadata:{reservedBytes:String(size+multipartReserve(size)-utf8.encode(encoded).byteLength)}});}
+    catch(e){try{await upload.abort();}catch{}throw e;}
+    return json({uploadId,expiry,chunkSize:MULTIPART_CHUNK},201);
+  }
+  if(parts.length===4&&parts[1]==='uploads'&&ID_RE.test(parts[3])&&/^\d+$/.test(parts[2])&&method==='POST')
+    return projectUpload(request,env,url,owner,project,Number(parts[2]),parts[3]);
+  if(parts.length===3&&parts[1]==='files'&&ID_RE.test(parts[2])){
+    const key=projectFiles(owner,id)+parts[2];
+    if(method==='GET'){
+      const obj=await bucket.get(key);if(!obj)return json({error:'ไม่พบไฟล์'},404);
+      const name=projectFilename(obj.customMetadata?.name)||'project-file';
+      const encoded=encodeURIComponent(name.toWellFormed()).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
+      return new Response(obj.body,{headers:{'content-type':'application/octet-stream','content-disposition':"attachment; filename=\"project-file\"; filename*=UTF-8''"+encoded,'content-length':String(obj.size),'cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','x-frame-options':'DENY','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; sandbox"}});
+    }
+    if(method==='DELETE'){
+      if(!(await bucket.head(key)))return json({error:'ไม่พบไฟล์'},404);
+      await bucket.delete(key);
+      if(project.latestId===parts[2]){project.latestId=null;const versions=await projectVersions(bucket,owner,project);project.latestId=versions[0]?.id||null;}
+      project.updatedAt=Date.now();await writeProject(bucket,owner,project);
+      return json(await projectDetails(bucket,owner,project));
+    }
+  }
+  return json({error:'Not found'},404);
+}
+
 async function handleViewer(request, env, url) {
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
   if (request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)) return json({error:'Forbidden'},403);
@@ -619,6 +803,7 @@ async function handleViewer(request, env, url) {
   }
   if (!(await verifySession(request, env))) return json({ error: 'ต้องเข้าสู่ระบบก่อน' }, 401);
   const owner = await viewerOwner(env);
+  if(url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/'))return handleProjects(request,env,url,owner);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
