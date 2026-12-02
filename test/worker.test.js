@@ -129,7 +129,7 @@ test('manual video upload, range playback, private storage and concurrent quota 
   const cookie=login.headers.get('set-cookie').split(';')[0];
   const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
   const bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
-  const upload=()=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':'clip.mp4'});
+  let seq=0;const upload=()=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':seq++===0?'clip.mp4':'clip-'+seq+'.mp4'});
   const saved=await upload();assert.equal(saved.status,201);
   const {id}=await saved.json();
   const path='/api/images/'+id+'/file';
@@ -322,4 +322,32 @@ test('dynamic quota preserves default, supports explicit paid capacity and repor
   e.VAULT_STORAGE_LIMIT_BYTES='invalid';
   assert.equal((await storage()).status,503);
   assert.equal((await issue(100)).status,503);
+});
+
+test('filename duplicates are skipped before upload, across albums and multipart protocols',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const upload=name=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':encodeURIComponent(name)});
+  const first=await upload('clip.mp4');assert.equal(first.status,201);const {id}=await first.json();
+  const before=(await (await call('/api/storage')).json()).usedBytes;
+  const check=name=>call('/api/upload-check?'+new URLSearchParams({name,mime:'video/mp4'}));
+  assert.equal((await (await check('CLIP.mp4')).json()).duplicate,true);
+  assert.equal((await (await check('other.mp4')).json()).duplicate,false);
+  const duplicate=await upload('CLIP.mp4');assert.equal(duplicate.status,200);assert.equal((await duplicate.json()).id,id);
+  for(const protocol of [1,2]){
+    const issue=await call('/api/upload-tickets','POST',JSON.stringify({protocol,files:[{name:'clip.mp4',mime:'video/mp4',size:bytes.length}]}));
+    const {ticket}=(await issue.json()).tickets[0];
+    const status=await worker.fetch(req('/api/background-upload-chunks?action=status','POST',null,{'x-vault-upload-ticket':ticket}),e);
+    const result=await status.json();assert.equal(status.status,200);assert.equal(result.duplicate,true);assert.equal(result.completed,true);assert.equal(result.id,id);
+  }
+  assert.equal((await (await call('/api/storage')).json()).usedBytes,before);
+  assert.equal((await (await call('/api/images')).json()).items.length,1);
+  assert.equal((await call('/api/images/'+id,'PATCH',JSON.stringify({name:'renamed.mp4'}))).status,200);
+  assert.equal((await (await check('renamed.mp4')).json()).duplicate,true);
+  assert.equal((await (await check('clip.mp4')).json()).duplicate,false);
+  assert.equal((await upload('clip.mp4')).status,201);
+  const concurrent=await Promise.all([upload('new.mp4'),upload('new.mp4')]);
+  assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,201]);
 });

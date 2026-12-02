@@ -20,7 +20,7 @@ public final class BackgroundUpload extends Service {
     private static volatile Job[] jobs=new Job[0];
     static final class Job {
         final Uri uri;final JSONObject ticket;final String name;final long size;
-        volatile long sent;volatile String status="รออัปโหลด";volatile boolean paused,removed,finished,failed,finalizing;
+        volatile long sent;volatile String status="รออัปโหลด";volatile boolean paused,removed,finished,failed,finalizing,duplicate;
         volatile long retryAt;
         Job(Uri u,JSONObject t)throws JSONException{uri=u;ticket=t;name=t.optString("name","ไฟล์");size=t.getLong("size");}
         int percent(){return size>0?(int)Math.min(100,sent*100/size):0;}
@@ -54,10 +54,10 @@ public final class BackgroundUpload extends Service {
         worker.execute(()->runBatch(intent));return START_NOT_STICKY;
     }
     private void update(){
-        long done=0,total=0;int ok=0,removed=0;
-        for(Job j:jobs){if(j.removed){removed++;continue;}total+=j.size;done+=j.sent;if(j.finished)ok++;}
+        long done=0,total=0;int ok=0,removed=0,duplicates=0;
+        for(Job j:jobs){if(j.removed){removed++;continue;}total+=j.size;done+=j.sent;if(j.duplicate)duplicates++;else if(j.finished)ok++;}
         int pct=total==0?0:(int)Math.min(100,done*100/total);
-        notifySafe(ID,notice("สำเร็จ "+ok+" · ยกเลิก "+removed+" · "+pct+"%",pct,100,true));
+        notifySafe(ID,notice("สำเร็จ "+ok+" · ซ้ำ "+duplicates+" · ยกเลิก "+removed+" · "+pct+"%",pct,100,true));
     }
     private void runBatch(Intent intent){
         try{
@@ -84,12 +84,12 @@ public final class BackgroundUpload extends Service {
             }
             for(Job j:list)if(!j.terminal()){j.failed=true;j.status=j.removed?"ยกเลิกแล้ว (รอล้างส่วนชั่วคราว)":"หมดเวลางานอัปโหลด";}
         }catch(Exception ignored){}
-        finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0;for(Job j:jobs)if(j.finished)ok++;notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length,0,0,false));stopSelf();});}
+        finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0,duplicates=0;for(Job j:jobs){if(j.duplicate)duplicates++;else if(j.finished)ok++;}notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length+" · ข้ามไฟล์ซ้ำ "+duplicates,0,0,false));stopSelf();});}
     }
     private void process(String origin,Job j)throws Exception{
         if(j.size<1||(j.size-1)/CHUNK+1>MAX_PARTS)throw new Permanent(400);
         JSONObject status=call(origin,j,"status",-1,null);
-        if(status.optBoolean("completed")){finish(j);return;}
+        if(status.optBoolean("duplicate")){skipDuplicate(j);return;}if(status.optBoolean("completed")){finish(j);return;}
         if(status.optInt("chunkSize")!=CHUNK)throw new Permanent(400);
         int next=status.getInt("next"),count=(int)((j.size+CHUNK-1)/CHUNK);
         if(next<0||next>count)throw new Permanent(400);
@@ -101,14 +101,15 @@ public final class BackgroundUpload extends Service {
                 int len=(int)Math.min(CHUNK,j.size-(long)next*CHUNK);byte[] bytes=new byte[len];int at=0;
                 while(at<len){int n=in.read(bytes,at,len-at);if(n<0)throw new Permanent(400);at+=n;}
                 if(j.paused||j.removed||stopping)return;
-                JSONObject result=call(origin,j,"part",next,bytes);int confirmed=result.getInt("next");
+                JSONObject result=call(origin,j,"part",next,bytes);if(result.optBoolean("duplicate")){skipDuplicate(j);return;}int confirmed=result.getInt("next");
                 if(confirmed!=next+1)throw new IOException("Unexpected confirmation");next=confirmed;j.sent=Math.min(j.size,(long)next*CHUNK);update();
             }
         }
         if(stopping||j.paused||j.removed)return;
         j.finalizing=true;j.status="กำลังบันทึก";JSONObject result=call(origin,j,"finish",-1,null);
-        if(!result.optBoolean("completed"))throw new IOException("Not finalized");finish(j);
+        if(result.optBoolean("duplicate")){skipDuplicate(j);return;}if(!result.optBoolean("completed"))throw new IOException("Not finalized");finish(j);
     }
+    private void skipDuplicate(Job j){j.duplicate=true;j.sent=j.size;j.finished=true;j.status="ข้าม · ชื่อไฟล์ซ้ำ";}
     private void finish(Job j){j.sent=j.size;j.finished=true;j.status="บันทึกแล้ว";}
     private static final class Permanent extends IOException{final int code;Permanent(int c){code=c;}}
     private JSONObject call(String origin,Job j,String action,int index,byte[] bytes)throws Exception{

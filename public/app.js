@@ -189,13 +189,13 @@
       const result=await response.json();if(!response.ok){const e=Error(result.error||'HTTP '+response.status);e.status=response.status;throw e;}return result;
     };
     try{
-      let status=await call('status'),count=Math.ceil(file.size/chunkSize),next=status.next;
+      let status=await call('status'),count=Math.ceil(file.size/chunkSize),next=status.next;if(status.duplicate||status.completed)return status;
       while(next<count){
         if(state.epoch!==epoch||!state.signedIn)throw Error('แอปถูกล็อกแล้ว');
         message('uploadStatus','กำลังอัปโหลด '+file.name+' · '+Math.round(Math.min(file.size,next*chunkSize)*100/file.size)+'%');
-        try{const result=await call('part',next,file.slice(next*chunkSize,Math.min(file.size,(next+1)*chunkSize)));if(result.next!==next+1)throw Error('เซิร์ฟเวอร์ยืนยันไม่ตรงกัน');next=result.next;}
+        try{const result=await call('part',next,file.slice(next*chunkSize,Math.min(file.size,(next+1)*chunkSize)));if(result.duplicate)return result;if(result.next!==next+1)throw Error('เซิร์ฟเวอร์ยืนยันไม่ตรงกัน');next=result.next;}
         catch(e){if(e.status&&e.status!==408&&e.status!==429&&e.status!==409&&e.status<500||e.status===507)throw e;
-          await new Promise(resolve=>setTimeout(resolve,3000));status=await call('status');next=status.next;}
+          await new Promise(resolve=>setTimeout(resolve,3000));status=await call('status');if(status.duplicate||status.completed)return status;next=status.next;}
       }
       return await call('finish');
     }catch(e){try{await call('cancel');}catch{}throw e;}
@@ -204,7 +204,7 @@
     e.preventDefault();if(state.uploading||!state.files.length)return;
     const files=[...state.files],album=$('uploadAlbum').value,epoch=state.epoch;state.uploading=true;lockDialog('uploadPanel',true);
     for(const id of ['files','uploadAlbum','uploadButton','cancelUpload','logout'])$(id).disabled=true;
-    const progress=$('uploadProgress');progress.max=files.length;progress.value=0;hidden('uploadProgress',false);let ok=0,failed=[],retry=[];
+    const progress=$('uploadProgress');progress.max=files.length;progress.value=0;hidden('uploadProgress',false);let ok=0,skipped=0,failed=[],retry=[];
     try{
       for(const [i,file] of files.entries()){
         if(epoch!==state.epoch||!state.signedIn)break;
@@ -212,13 +212,15 @@
         try{
           const mime=fileType(file);if(!['image/png','image/jpeg','image/webp','video/mp4','video/webm','video/quicktime'].includes(mime))throw Error('ไม่รองรับชนิดไฟล์');
           if(!Number.isSafeInteger(file.size)||file.size<1)throw Error('ขนาดไฟล์ไม่ถูกต้อง');
+          const check=await api('/api/upload-check?'+new URLSearchParams({name:file.name,mime}));
+          if(check.duplicate){skipped++;progress.value=i+1;continue;}
           const result=file.size>LEGACY_MAX?await uploadLargeWeb(file,mime,album,epoch):await api('/api/images'+(album?'?album='+encodeURIComponent(album):''),{method:'POST',body:file,headers:{'content-type':mime,'x-image-name':encodeURIComponent(file.name)}});
-          ok++;if(result.warning)failed.push(file.name+': '+result.warning);
+          if(result.duplicate)skipped++;else ok++;if(result.warning)failed.push(file.name+': '+result.warning);
         }catch(e){failed.push(file.name+': '+e.message);retry.push(file);}
         progress.value=i+1;
       }
-      if(epoch===state.epoch&&state.signedIn){$('files').value='';setFiles(retry);message('uploadStatus','บันทึกสำเร็จ '+ok+'/'+files.length+(failed.length?'\n'+failed.join('\n'):''));
-        await load(true);await loadStorage();if(!failed.length){closeDialog('uploadPanel');toast('อัปโหลดสำเร็จ '+ok+' ไฟล์');}}
+      if(epoch===state.epoch&&state.signedIn){$('files').value='';setFiles(retry);message('uploadStatus','บันทึกสำเร็จ '+ok+'/'+files.length+' · ข้ามไฟล์ซ้ำ '+skipped+(failed.length?'\n'+failed.join('\n'):''));
+        await load(true);await loadStorage();if(!failed.length){closeDialog('uploadPanel');toast('อัปโหลดสำเร็จ '+ok+' ไฟล์ · ข้ามไฟล์ซ้ำ '+skipped+' ไฟล์');}}
     }finally{state.uploading=false;lockDialog('uploadPanel',false);for(const id of ['files','uploadAlbum','cancelUpload','logout'])$(id).disabled=false;$('uploadButton').disabled=!state.files.length;}
   };
   async function showImage(id){

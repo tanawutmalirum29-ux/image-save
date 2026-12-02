@@ -186,6 +186,32 @@ async function namedItem(bucket,userId,object){
   }
   return item;
 }
+// Compare display filenames across the entire owner library, including renamed multipart objects.
+// Read metadata only; no media bodies or content hashes are needed.
+const nameKey=name=>safeText(name,180).normalize('NFC').toLowerCase();
+async function findDuplicate(bucket,owner,name,excludeId=''){
+  const wanted=nameKey(name);if(!wanted)return null;
+  const root=`users/${owner}/`,renames=new Map();
+  let cursor;
+  do{
+    const page=await bucket.list({prefix:root+'indexes/',limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
+    for(const o of page.objects)if(o.customMetadata?.displayName)renames.set(o.key.slice((root+'indexes/').length,-5),o.customMetadata.displayName);
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid index cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  do{
+    const page=await bucket.list({prefix:root+'images/',limit:1000,include:['customMetadata','httpMetadata'],...(cursor?{cursor}:{})});
+    for(const o of page.objects){
+      const item=itemFromObject(o);
+      if(o.customMetadata?.multipart==='1'&&renames.has(item.id))item.name=renames.get(item.id);
+      if(item.id!==excludeId&&nameKey(item.name)===wanted)return item;
+    }
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid media cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  return null;
+}
+const duplicateResult=(item,extra={})=>json({duplicate:true,id:item.id,name:item.name,...extra});
 async function listObjects(bucket, userId, cursor, limit, imagesOnly = false) {
   const result = await bucket.list({
     prefix: `users/${userId}/images/`,
@@ -439,6 +465,14 @@ async function multipartUpload(request,env,url,p){
     await save({status:'cancelled',key});return json({cancelled:true});
   }
   if(!['status','part','finish'].includes(action))return json({error:'Unknown upload action'},400);
+  if(state?.status==='duplicate')return duplicateResult(state.item,{completed:true,next:count,chunkSize:MULTIPART_CHUNK});
+  if(action==='status'||action==='finish'||(action==='part'&&url.searchParams.get('index')==='0')){
+    const duplicate=await findDuplicate(bucket,p.owner,p.name,p.id);
+    if(duplicate){
+      if(state?.uploadId){await raw.resumeMultipartUpload(key,state.uploadId).abort();await save({status:'duplicate',key,item:{id:duplicate.id,name:duplicate.name}});}
+      return duplicateResult(duplicate,{completed:true,next:count,chunkSize:MULTIPART_CHUNK});
+    }
+  }
   if(!state){
     if(action!=='status')return json({error:'Initialize upload first'},409);
     if(p.album&&!(await bucket.head(albumKey(p.owner,p.album))))return json({error:'Album no longer exists'},404);
@@ -494,6 +528,14 @@ async function chunkUpload(request,env,url,p){
     return json({cancelled:true});
   }
   if(await bucket.head(cancelKey))return json({error:'Upload cancelled'},410);
+  if(action==='status'||action==='finish'||(action==='part'&&url.searchParams.get('index')==='0')){
+    const duplicate=await findDuplicate(bucket,p.owner,p.name,p.id);
+    if(duplicate){
+      const parts=await bucket.list({prefix:root+'part-',limit:100});
+      if(parts.objects.length)await bucket.delete(parts.objects.map(x=>x.key));
+      return duplicateResult(duplicate,{completed:true,next:count,chunkSize:UPLOAD_CHUNK});
+    }
+  }
   const page=await bucket.list({prefix:root+'part-',limit:100});
   const present=new Map(page.objects.map(o=>[o.key,o.size]));
   const partKey=i=>root+'part-'+String(i).padStart(3,'0');
@@ -566,6 +608,8 @@ async function handleViewer(request, env, url) {
     if(request.headers.get('content-type')!==p.mime||Number(request.headers.get('content-length'))!==p.size)return json({error:'Upload metadata mismatch'},400);
     if(await getObjectKey(env.IMAGE_BUCKET,p.owner,p.id))return json({error:'Upload already completed'},409);
     if(p.album&&!(await env.IMAGE_BUCKET.head(albumKey(p.owner,p.album))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const duplicate=await findDuplicate(env.IMAGE_BUCKET,p.owner,p.name,p.id);
+    if(duplicate)return duplicateResult(duplicate);
     const result=await storeImage(request,env,p.owner,p.id,{name:p.name,provider:'manual',createdAt:p.createdAt,expectedSize:p.size});
     if(!result.ok||!p.album)return result;
     const saved=await result.json();
@@ -596,12 +640,25 @@ async function handleViewer(request, env, url) {
     }
     return json({tickets:await Promise.all(entries.map(async p=>({ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
   }
+  if(url.pathname==='/api/upload-check'&&request.method==='GET'){
+    const mime=url.searchParams.get('mime'),raw=url.searchParams.get('name')||'';
+    if(!MEDIA_TYPES.has(mime)||!raw||raw.length>1024)return json({error:'Invalid filename'},400);
+    const name=renamedName(raw,mime)||safeText(raw,180);
+    const duplicate=await findDuplicate(env.IMAGE_BUCKET,owner,name);
+    return duplicate?duplicateResult(duplicate):json({duplicate:false});
+  }
   if (url.pathname === '/api/images' && request.method === 'POST') {
     const album = url.searchParams.get('album');
     if (album && (!ID_RE.test(album) || !(await env.IMAGE_BUCKET.head(albumKey(owner,album))))) return json({error:'ไม่พบอัลบั้ม'},404);
     const id = crypto.randomUUID();
     let name = '';
     try { name = decodeURIComponent(request.headers.get('x-image-name') || ''); } catch { return json({error:'ชื่อไฟล์ไม่ถูกต้อง'},400); }
+    const mime=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+    name=renamedName(name,mime)||safeText(name,180);
+    if(name&&MEDIA_TYPES.has(mime)){
+      const duplicate=await findDuplicate(env.IMAGE_BUCKET,owner,name);
+      if(duplicate)return duplicateResult(duplicate);
+    }
     const result = await storeImage(request,env,owner,id,{name,provider:'manual',createdAt:Date.now()});
     if (!result.ok || !album) return result;
     const saved = await result.json();
