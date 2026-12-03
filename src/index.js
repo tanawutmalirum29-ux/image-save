@@ -462,7 +462,7 @@ async function multipartUpload(request,env,url,p){
     if(!(await bucket.head(indexKey(p.owner,p.id))))await bucket.put(indexKey(p.owner,p.id),JSON.stringify({key,mime:p.mime,sizeBytes:p.size}),{httpMetadata:{contentType:'application/json'}});
     let warning;
     if(p.album&&await bucket.head(albumKey(p.owner,p.album)))try{await addMember(bucket,p.owner,p.album,p.id,key);}catch{warning='File saved; album assignment failed';}
-    return json({completed:true,next:count,chunkSize:MULTIPART_CHUNK,...(warning?{warning}:{})});
+    return json({id:p.id,completed:true,next:count,chunkSize:MULTIPART_CHUNK,...(warning?{warning}:{})});
   }
   if(completed){
     if(action==='status'||action==='finish')return finishIndex();
@@ -839,7 +839,7 @@ async function handleViewer(request, env, url) {
       if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>max)return json({error:modern?'ขนาดไฟล์เกินโควตาคลังหรือข้อจำกัด Multipart หรือชนิดไฟล์ไม่รองรับ':'ขนาดไฟล์เกิน 50 MiB หรือชนิดไฟล์ไม่รองรับ'},400);
       entries.push({sub:modern?'vault-upload-v2':'vault-upload-v1',owner,id:crypto.randomUUID(),name,mime:f.mime,size:f.size,album,createdAt:Date.now(),exp:Math.floor(Date.now()/1000)+(modern?MULTIPART_TTL:7200)});
     }
-    return json({tickets:await Promise.all(entries.map(async p=>({ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
+    return json({tickets:await Promise.all(entries.map(async p=>({id:p.id,name:p.name,createdAt:p.createdAt,ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
   }
   if(url.pathname==='/api/upload-check'&&request.method==='GET'){
     const mime=url.searchParams.get('mime'),raw=url.searchParams.get('name')||'';
