@@ -125,3 +125,15 @@ test('range validator refuses a changed object or a full response',()=>{
   assert.throws(()=>checkRange(res,0,9,20,'"old"'),/เปลี่ยนแล้ว/);
   assert.throws(()=>checkRange({...res,status:200},0,9,20,''),/ดาวน์โหลดต่อ/);
 });
+
+test('native download queue survives UI lock without exposing the vault key',()=>{
+  const app=read('app.js'),offline=read('offline.js'),html=read('index.html');
+  assert.match(app,/window\.VaultDownload&&prefs\.nativeBackground/);
+  assert.match(app,/downloadNativeCall\(\{op:'start',jobs:payload\}\)/);
+  assert.match(app,/\$\('logout'\)\.onclick=lockApp/);
+  assert.match(app,/await local\.importNativePiece\(job,offset,r\.data\)/);
+  assert.match(offline,/item\.id\+':native-job'/);
+  assert.match(offline,/vault-native-v1:/);
+  assert.match(offline,/nativeBackground:true/);
+  assert.match(html,/id="nativeDownloadPause"/);
+});
