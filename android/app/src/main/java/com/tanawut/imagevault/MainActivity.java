@@ -122,6 +122,16 @@ public final class MainActivity extends Activity {
             });
         }
         if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+            WebViewCompat.addWebMessageListener(web,"VaultNetwork",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
+                if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
+                try{
+                    android.net.ConnectivityManager manager=getSystemService(android.net.ConnectivityManager.class);
+                    android.net.Network active=manager.getActiveNetwork();
+                    android.net.NetworkCapabilities caps=active==null?null:manager.getNetworkCapabilities(active);
+                    boolean wifi=caps!=null&&caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)&&!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)&&caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    reply.postMessage(new JSONObject().put("ok",true).put("wifi",wifi).toString());
+                }catch(Exception e){reply.postMessage(errorJSON("ตรวจสอบเครือข่ายไม่ได้"));}
+            });
             WebViewCompat.addWebMessageListener(web,"VaultUpload",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
                 try{
@@ -138,7 +148,7 @@ public final class MainActivity extends Activity {
                     task.setClipData(clip);task.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startForegroundService(task);uploadSelection=null;
                     reply.postMessage("{\"ok\":true}");
-                    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},702);
+                    // Do not request permissions here: the permission activity can pause and destroy the WebView before its reply is rendered. Foreground service works without the optional notification permission.
                 }catch(Exception e){reply.postMessage(errorJSON(e.getMessage()));}
             });
         }
