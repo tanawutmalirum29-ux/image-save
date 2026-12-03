@@ -63,6 +63,8 @@ jobs:
           java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.OriginPolicyCheck
           javac -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/GalleryPolicy.java android/checks/GalleryPolicyCheck.java
           java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.GalleryPolicyCheck
+          javac -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/TransferPacer.java android/checks/TransferPacerCheck.java
+          java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.TransferPacerCheck
       - name: Build debug APK
         if: "!startsWith(github.ref, 'refs/tags/android-v')"
         run: gradle --no-daemon -p android assembleDebug lintDebug

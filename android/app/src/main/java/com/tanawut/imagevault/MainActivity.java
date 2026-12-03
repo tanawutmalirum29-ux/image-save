@@ -125,11 +125,11 @@ public final class MainActivity extends Activity {
             WebViewCompat.addWebMessageListener(web,"VaultNetwork",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
                 try{
-                    android.net.ConnectivityManager manager=getSystemService(android.net.ConnectivityManager.class);
-                    android.net.Network active=manager.getActiveNetwork();
-                    android.net.NetworkCapabilities caps=active==null?null:manager.getNetworkCapabilities(active);
-                    boolean wifi=caps!=null&&caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)&&!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)&&caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-                    reply.postMessage(new JSONObject().put("ok",true).put("wifi",wifi).toString());
+                    String raw=message.getData();if(raw==null||raw.length()>4096)throw new IllegalArgumentException("ข้อมูลไม่ถูกต้อง");
+                    JSONObject request=new JSONObject(raw);
+                    JSONObject rates=request.optJSONObject("rates");if(rates!=null)TransferPolicy.save(this,rates);
+                    boolean wifi=TransferPolicy.wifi(this);
+                    reply.postMessage(new JSONObject().put("ok",true).put("wifi",wifi).put("limiter",true).put("uploading",BackgroundUpload.running).put("uploadRate",TransferPolicy.uploadRate(this,wifi)).toString());
                 }catch(Exception e){reply.postMessage(errorJSON("ตรวจสอบเครือข่ายไม่ได้"));}
             });
             WebViewCompat.addWebMessageListener(web,"VaultUpload",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
@@ -189,10 +189,12 @@ public final class MainActivity extends Activity {
             if(queueDialog==null||!queueDialog.isShowing()||!foreground)return;
             list.removeAllViews();
             BackgroundUpload.Job[] jobs=BackgroundUpload.snapshot();
+            boolean wifi=TransferPolicy.wifi(MainActivity.this);int cap=TransferPolicy.uploadRate(MainActivity.this,wifi);
+            list.addView(text((wifi?"Wi-Fi":"เน็ตมือถือ / ไม่ทราบเครือข่าย")+" · "+(cap==0?"ไม่จำกัดความเร็ว":"สูงสุด "+cap+" KB/s"),14));
             if(jobs.length==0)list.addView(text("ไม่มีงานอัปโหลด",15));
             for(BackgroundUpload.Job job:jobs){
                 LinearLayout row=new LinearLayout(MainActivity.this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(0,dp(8),0,dp(8));
-                row.addView(text(job.name,15));row.addView(text(job.status+" · "+job.percent()+"%",13));
+                row.addView(text(job.name,15));row.addView(text(job.status+" · "+job.percent()+"%"+(job.speed>0?" · "+job.speed+" KB/s":""),13));
                 ProgressBar progress=new ProgressBar(MainActivity.this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(job.percent());row.addView(progress);
                 if(!job.terminal()&&!job.finalizing&&!job.removed){
                     LinearLayout actions=new LinearLayout(MainActivity.this);Button pause=new Button(MainActivity.this);pause.setText(job.paused?"ทำต่อ":"พัก");pause.setOnClickListener(v->BackgroundUpload.pause(job,!job.paused));actions.addView(pause);
