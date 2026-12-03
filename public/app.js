@@ -399,6 +399,7 @@
   async function saveCopies(items){
     if(state.syncing||!local.ready()||state.offlineOnly||!navigator.onLine)throw Error('ต้องเชื่อมต่ออินเทอร์เน็ตและปลดล็อกคลังในเครื่อง');
     if(window.VaultDownload&&prefs.nativeBackground){const count=await nativePump(items,true);if(!count)throw Error('ไม่มีไฟล์ใหม่เข้าคิว หรือมีคิวทำงานอยู่แล้ว');closeDialog('viewer');toast('ส่ง '+count+' ไฟล์เข้าคิว Android แล้ว · ออกจากแอปได้');return;}
+    if(window.VaultDownload&&(nativePending.size||nativeTask))throw Error('มีส่วนดาวน์โหลด Android อยู่ · เปิดดาวน์โหลดเบื้องหลังเพื่อทำต่อ หรือล้างส่วนที่ค้าง');
     state.syncing=true;const g=state.epoch,ctrl=new AbortController();autoController=ctrl;let n=0;hidden('pauseOfflineAction',false);
     try{
       const known=new Set(state.localItems.map(x=>x.id));
@@ -481,9 +482,9 @@
     let free=usage.limit-usage.bytes-usage.partialBytes;
     // Reserve the complete remaining size, including authenticated encryption
     // overhead, before sending the batch; never schedule the same object twice.
-    for(const job of jobs){const saved=await local.partialInfo(job.item.id);free-=Math.max(0,job.item.sizeBytes-(saved?.offset||0))+Math.ceil(job.item.sizeBytes/local.PART)*28+2048;if(!localIds.has(job.item.id)&&(job.manual||prefs.auto))candidates.set(job.item.id,job.item);}
+    for(const job of jobs){const saved=await local.partialInfo(job.item.id);free-=Math.max(0,job.item.sizeBytes-(saved?.offset||0))+Math.ceil(job.item.sizeBytes/local.PART)*28+2048;if(!localIds.has(job.item.id)&&(job.manual||prefs.auto||manual&&items?.some(x=>x.id===job.item.id)))candidates.set(job.item.id,job.item);}
     for(const item of items||[]){
-      nativeActive(epoch);if(candidates.size>=100)break;
+      nativeActive(epoch);if(existing.size+[...candidates.keys()].filter(id=>!existing.has(id)).length>=100)break;
       if(localIds.has(item.id)||existing.has(item.id)||candidates.has(item.id)||!Number.isSafeInteger(item.sizeBytes)||item.sizeBytes<1||item.sizeBytes>local.MAX_FILE)continue;
       const saved=await local.partialInfo(item.id),cost=item.sizeBytes-(saved?.offset||0)+Math.ceil(item.sizeBytes/local.PART)*28+2048;
       if(cost>free)continue;free-=cost;candidates.set(item.id,item);
@@ -498,7 +499,7 @@
       let saved=await local.partialInfo(item.id);
       if(saved&&(saved.etag!==ticket.etag||saved.total!==item.sizeBytes)){await local.discardPartial(item.id);saved=null;}
       if(job&&(saved?.offset||0)<job.start){await downloadNativeCall({op:'delete',jobId:job.jobId});await local.deleteNativeJob(item.id);job=null;}
-      if(!job){job={item,jobId:crypto.randomUUID(),start:saved?.offset||0,etag:ticket.etag,secret:btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))),manual};await local.saveNativeJob(job);}
+      if(!job){job={item,jobId:crypto.randomUUID(),start:saved?.offset||0,etag:ticket.etag,secret:btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))),manual};await local.saveNativeJob(job);}else if(manual&&!job.manual){job={...job,manual:true};await local.saveNativeJob(job);}
       payload.push({...nativeSpec(job),id:item.id,etag:job.etag,secret:job.secret,manual:job.manual,ticket:ticket.ticket});
     }
     if(!payload.length)return 0;
@@ -506,7 +507,7 @@
     autoNotice='ส่งคิว Android '+payload.length+' ไฟล์ · ออกจากแอปได้';offlineSummary();return payload.length;
   }
   async function nativePump(items=null,manual=false){
-    if(!window.VaultDownload||!state.signedIn||!local.ready())return 0;
+    if(!window.VaultDownload||!state.signedIn||!local.ready()||state.syncing)return 0;
     if(nativeTask){if(manual)await nativeTask.catch(()=>{});else return 0;}
     if(nativeTask)return 0;
     const epoch=state.epoch,task=(async()=>{
@@ -529,7 +530,7 @@
   setInterval(()=>{if(window.VaultDownload&&state.signedIn&&local.ready()&&!state.syncing&&!state.uploading)void nativePump();},5000);
 
   async function reconcileAndAuto(){if(!state.signedIn||!catalog||!local.ready()||state.offlineOnly)return;const e=state.epoch;try{let changed=false;for(const item of state.localItems){const remote=catalog.map.get(item.id);if(item.pendingUpload&&remote&&remote.sizeBytes===item.sizeBytes&&remote.mime===item.mime){await local.confirm(remote);changed=true;}}if(changed&&e===state.epoch){await readLocal();updateBadges();}}catch{}if(e===state.epoch)void autoDownload();}
-  async function autoDownload(){if(window.VaultDownload&&prefs.nativeBackground){if(!state.syncing&&!state.uploading)void nativePump();return;}if(autoBusy||state.syncing||state.uploading||!state.signedIn||state.offlineOnly||!local.ready()||!prefs.auto||!catalog||!navigator.onLine)return;autoBusy=true;const e=state.epoch;let monitor,ownsSync=false;
+  async function autoDownload(){if(window.VaultDownload&&prefs.nativeBackground){if(!state.syncing&&!state.uploading)void nativePump();return;}if(window.VaultDownload&&(nativePending.size||nativeTask))return;if(autoBusy||state.syncing||state.uploading||!state.signedIn||state.offlineOnly||!local.ready()||!prefs.auto||!catalog||!navigator.onLine)return;autoBusy=true;const e=state.epoch;let monitor,ownsSync=false;
     try{if(!await policyAllows()){autoNotice=(await networkInfo()).uploading&&!prefs.parallel?'พักระหว่างอัปโหลด':prefs.network==='wifi'?'รอ Wi-Fi ที่ตรวจสอบได้':'พักตามเครือข่ายหรือสถานะแอป';return;}if(state.syncing||e!==state.epoch||state.uploading||!prefs.auto)return;state.syncing=true;ownsSync=true;autoNotice='กำลังเก็บไฟล์';offlineSummary();
       for(const item of catalog.map.values()){if(e!==state.epoch||!prefs.auto||state.uploading||!await policyAllows())break;if(localIds.has(item.id)||!item.sizeBytes||item.sizeBytes>local.MAX_FILE)continue;const u=await local.usage(),pending=await local.partialInfo(item.id);if(u.bytes+u.partialBytes+item.sizeBytes-(pending?.offset||0)>=u.limit){autoNotice='พื้นที่เต็ม';break;}
         autoController=new AbortController();const ctrl=autoController;monitor=setInterval(()=>{void policyAllows().then(ok=>{if(!ok||!prefs.auto||e!==state.epoch)ctrl.abort();});},2500);

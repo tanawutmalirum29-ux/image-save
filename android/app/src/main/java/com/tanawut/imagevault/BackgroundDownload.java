@@ -47,7 +47,7 @@ public final class BackgroundDownload extends Service {
         if(specs!=null){if(specs.length()>100)throw new IllegalArgumentException("Too many jobs");
             for(int i=0;i<specs.length();i++){
                 JSONObject s=specs.getJSONObject(i);String job=DownloadSpool.uuid(s.getString("jobId"));long start=s.getLong("start"),total=s.getLong("total");DownloadSpool.validate(start,total);
-                long done=DownloadSpool.offset(DownloadSpool.file(c,origin,job),start,total);Job active=origin.equals(batchOrigin)?find(job):null;
+                long done; synchronized(DownloadSpool.LOCK){done=DownloadSpool.offset(DownloadSpool.file(c,origin,job),start,total);}Job active=origin.equals(batchOrigin)?find(job):null;
                 rows.put(new JSONObject().put("jobId",job).put("offset",done).put("active",running&&active!=null&&!active.terminal()).put("state",done==total?"พร้อมนำเข้าคลัง":active!=null?active.state:"พัก · เปิดคลังเพื่อทำต่อ").put("speed",active!=null?active.speed:0));
             }
         }
@@ -115,7 +115,7 @@ public final class BackgroundDownload extends Service {
     private static final class Permanent extends IOException{final int code;Permanent(int c){code=c;}}
     private byte[] readPart(String origin,Job j,long offset,int len)throws Exception{
         byte[] clear=new byte[len];int at=0;long sampleAt=SystemClock.elapsedRealtime(),sampleBytes=0;
-        while(at<len){
+        try{while(at<len){
             if(!mayRead(j))throw new IOException("Paused");
             int cap=rate(),requestSize=Math.min(len-at,cap==0?DownloadSpool.PART:Math.max(1000,cap*1000));
             long start=offset+at,end=start+requestSize-1;
@@ -133,6 +133,7 @@ public final class BackgroundDownload extends Service {
             }finally{active=null;c.disconnect();}
         }
         return clear;
+        }catch(Exception e){Arrays.fill(clear,(byte)0);throw e;}
     }
     private void disconnect(){HttpsURLConnection c=active;if(c!=null)new Thread(c::disconnect,"vault-download-pause").start();}
     @Override public void onTimeout(int startId,int fgsType){stopping=true;disconnect();stopSelf();}

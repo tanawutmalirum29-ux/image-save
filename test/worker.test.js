@@ -412,3 +412,28 @@ test('album member IDs are owner-scoped and avoid reading every media object',as
   await call('/api/albums/'+album+'/images/'+id,'DELETE');
   assert.deepEqual((await (await call(path)).json()).ids,[]);
 });
+
+test('background download capability survives viewer logout, but cannot read the catalog or mutate files',async()=>{
+  const e=env(),bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const saved=await worker.fetch(req('/api/images','POST',bytes,{cookie,'content-type':'video/mp4','x-image-name':'background.mp4'}),e);
+  assert.equal(saved.status,201);const {id}=await saved.json();
+  const requestBody=JSON.stringify({ids:[id]});
+  assert.equal((await worker.fetch(req('/api/download-tickets','POST',requestBody),e)).status,401);
+  const issue=await worker.fetch(req('/api/download-tickets','POST',requestBody,{cookie}),e);
+  assert.equal(issue.status,200);const {tickets:[cap]}=await issue.json();
+  assert.equal(cap.id,id);assert.equal(cap.size,16);
+  const h={'x-vault-download-ticket':cap.ticket,range:'bytes=4-7'};
+  assert.equal((await worker.fetch(req('/api/logout','POST',null,{cookie}),e)).status,200);
+  const result=await worker.fetch(req('/api/background-download','GET',null,h),e);
+  assert.equal(result.status,206);assert.equal(result.headers.get('content-range'),'bytes 4-7/16');
+  assert.deepEqual([...new Uint8Array(await result.arrayBuffer())],[102,116,121,112]);
+  assert.equal((await worker.fetch(req('/api/images','GET',null,h),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/images/'+id,'DELETE',null,h),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,{'x-vault-download-ticket':cap.ticket}),e)).status,416);
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,{...h,range:'bytes=4-999'}),e)).status,416);
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,{...h,'x-vault-download-ticket':cap.ticket+'x'}),e)).status,401);
+  e.VAULT_VIEW_PASSWORD='rotated';
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,h),e)).status,401);
+});
