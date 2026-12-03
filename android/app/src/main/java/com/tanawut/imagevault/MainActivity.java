@@ -132,6 +132,27 @@ public final class MainActivity extends Activity {
                     reply.postMessage(new JSONObject().put("ok",true).put("wifi",wifi).put("limiter",true).put("uploading",BackgroundUpload.running).put("uploadRate",TransferPolicy.uploadRate(this,wifi)).toString());
                 }catch(Exception e){reply.postMessage(errorJSON("ตรวจสอบเครือข่ายไม่ได้"));}
             });
+            WebViewCompat.addWebMessageListener(web,"VaultDownload",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
+                if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
+                try{
+                    String raw=message.getData();if(raw==null||raw.length()>350000)throw new IllegalArgumentException("ข้อมูลไม่ถูกต้อง");
+                    JSONObject q=new JSONObject(raw);String op=q.getString("op");JSONObject result;
+                    switch(op){
+                        case "status":result=BackgroundDownload.status(this,origin,q.optJSONArray("jobs"));break;
+                        case "start":BackgroundDownload.enqueue(this,origin,q.getJSONArray("jobs"));result=new JSONObject().put("ok",true);break;
+                        case "pause":BackgroundDownload.pause(this,q.optBoolean("paused",true));result=new JSONObject().put("ok",true);break;
+                        case "read":{
+                            long start=q.getLong("start"),total=q.getLong("total");DownloadSpool.validate(start,total);
+                            byte[] packed=DownloadSpool.read(DownloadSpool.file(this,origin,q.getString("jobId")),start,total,q.getLong("offset"));
+                            result=new JSONObject().put("ok",true).put("data",Base64.encodeToString(packed,Base64.NO_WRAP));break;
+                        }
+                        case "delete":BackgroundDownload.delete(this,origin,q.getString("jobId"));result=new JSONObject().put("ok",true);break;
+                        case "clear":BackgroundDownload.clear(this,origin);result=new JSONObject().put("ok",true);break;
+                        default:throw new IllegalArgumentException("คำสั่งไม่ถูกต้อง");
+                    }
+                    reply.postMessage(result.toString());
+                }catch(Exception e){reply.postMessage(errorJSON(e.getMessage()));}
+            });
             WebViewCompat.addWebMessageListener(web,"VaultUpload",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
                 try{
