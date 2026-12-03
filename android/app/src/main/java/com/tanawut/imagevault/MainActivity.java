@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private View cover;
     private String origin;
+    private String bundledHome;
     private boolean picking=false, reopen=false, mainError=false;
     private long pickerStarted;
     private int generation;
@@ -79,11 +80,22 @@ public final class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);s.setSupportMultipleWindows(false);s.setMediaPlaybackRequiresUserGesture(true);
         s.setUserAgentString(s.getUserAgentString()+" ImageVaultAndroid/3");s.setSafeBrowsingEnabled(true);
         CookieManager cookies=CookieManager.getInstance();cookies.setAcceptCookie(true);cookies.setAcceptThirdPartyCookies(web,false);
+        final BundledWebShell shell=new BundledWebShell(getApplicationContext(),origin,BuildConfig.VERSION_CODE);
+        bundledHome=shell.home();
+        // Older installations can have a root-scoped worker. Its pass-through requests
+        // must resolve the APK's reserved URLs too, without changing API requests.
+        ServiceWorkerController workers=ServiceWorkerController.getInstance();
+        workers.getServiceWorkerWebSettings().setAllowFileAccess(false);
+        workers.getServiceWorkerWebSettings().setAllowContentAccess(false);
+        workers.setServiceWorkerClient(new ServiceWorkerClient(){
+            @Override public WebResourceResponse shouldInterceptRequest(WebResourceRequest req){return shell.intercept(req);}
+        });
         web.setWebViewClient(new WebViewClient(){
-            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){if(!allowed(req.getUrl()))return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",java.util.Collections.emptyMap(),new java.io.ByteArrayInputStream(new byte[0]));return null;}
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){return shell.intercept(req);}
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return !allowed(request.getUrl());}
             @Override public void onReceivedSslError(WebView v,SslErrorHandler h,SslError e){h.cancel();mainError=true;showError("การเชื่อมต่อไม่ปลอดภัย");}
             @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError err){if(req.isForMainFrame()){mainError=true;showError("เปิดคลังไม่ได้ · ตรวจสอบอินเทอร์เน็ต หรือเข้าออนไลน์ครั้งแรกก่อน");}}
+            @Override public void onReceivedHttpError(WebView v,WebResourceRequest req,WebResourceResponse response){if(req.isForMainFrame()&&WebShellPolicy.isBundlePath(req.getUrl().toString())){mainError=true;showError("เปิดหน้าจอแอปไม่ได้ กรุณาตรวจสอบไฟล์ APK ที่ติดตั้ง");}}
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(!allowed(Uri.parse(url))){mainError=true;v.stopLoading();showError("ไม่อนุญาตให้ออกจากโดเมนคลัง");}}
             @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url)))hideCover();}
         });
@@ -257,7 +269,7 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setCookie(origin,"image_vault_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",ok->{
             if(target!=web||g!=generation||reopen||isFinishing())return;
             if(!Boolean.TRUE.equals(ok)){showError("ล้างเซสชันเดิมไม่สำเร็จ กรุณาลองอีกครั้ง");return;}
-            CookieManager.getInstance().flush();target.loadUrl(origin+"/");
+            CookieManager.getInstance().flush();target.loadUrl(bundledHome);
         });
     }
     private void disposeWeb(){uploadSelection=null;generation++;if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}}

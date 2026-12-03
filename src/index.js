@@ -849,6 +849,7 @@ async function handleViewer(request, env, url) {
   const owner = await viewerOwner(env);
   if(url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/'))return handleProjects(request,env,url,owner);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
+  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
     return json(storageInfo(env,usedBytes));

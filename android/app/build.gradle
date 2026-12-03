@@ -6,10 +6,14 @@ def hasSigning = signingFile && System.getenv('ANDROID_STORE_PASSWORD') && Syste
 android {
     namespace 'com.tanawut.imagevault'
     compileSdk 35
+    buildFeatures { buildConfig true }
+    sourceSets { main { assets.srcDir layout.buildDirectory.dir('generated/vaultAssets') } }
     defaultConfig {
         applicationId 'com.tanawut.imagevault'
         minSdk 26
         targetSdk 35
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        resValue 'string', 'app_name', 'Image Vault'
         versionCode versions.getProperty('VERSION_CODE').toInteger()
         versionName versions.getProperty('VERSION_NAME')
     }
@@ -25,6 +29,13 @@ android {
     }
     buildTypes {
         debug { applicationIdSuffix '.debug'; versionNameSuffix '-debug' }
+        preview {
+            initWith debug
+            applicationIdSuffix '.alpha14'
+            versionNameSuffix '-preview'
+            resValue 'string', 'app_name', 'Image Vault 14'
+            matchingFallbacks = ['debug']
+        }
         release {
             if (hasSigning) signingConfig signingConfigs.release
             minifyEnabled true
@@ -34,8 +45,24 @@ android {
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
+def packWebShell = tasks.register('packWebShell', Exec) {
+    def repoRoot = rootProject.projectDir.parentFile
+    def generatedAssets = layout.buildDirectory.dir('generated/vaultAssets')
+    workingDir repoRoot
+    commandLine 'node', 'scripts/pack-android-web.mjs', '--output', generatedAssets.get().asFile.absolutePath
+    inputs.dir(new File(repoRoot, 'public'))
+    inputs.file(new File(repoRoot, 'scripts/pack-android-web.mjs'))
+    inputs.file(rootProject.file('version.properties'))
+    outputs.dir(generatedAssets)
+}
+tasks.named('preBuild').configure { dependsOn(packWebShell) }
 tasks.configureEach { t ->
     if (t.name == 'assembleRelease' && !hasSigning) t.doFirst { throw new GradleException('Release requires the original private signing key') }
 }
 
-dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    androidTestImplementation 'androidx.test:core:1.7.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+}

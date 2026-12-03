@@ -437,3 +437,20 @@ test('background download capability survives viewer logout, but cannot read the
   e.VAULT_VIEW_PASSWORD='rotated';
   assert.equal((await worker.fetch(req('/api/background-download','GET',null,h),e)).status,401);
 });
+
+
+test('capabilities reports background download support only to an authenticated viewer', async () => {
+  const e=env();
+  const denied=await worker.fetch(req('/api/capabilities'),e);
+  assert.equal(denied.status,401);
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const res=await worker.fetch(req('/api/capabilities','GET',null,{cookie}),e);
+  assert.equal(res.status,200);
+  assert.match(res.headers.get('cache-control'),/no-store/);
+  assert.deepEqual(await res.json(),{version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
+  const probe=await worker.fetch(req('/api/download-tickets','POST',JSON.stringify({ids:[]}),{cookie}),e);
+  assert.equal(probe.status,400);
+  assert.deepEqual(await probe.json(),{error:'Invalid IDs'});
+  assert.equal(e.IMAGE_BUCKET.values.size,0);
+});
