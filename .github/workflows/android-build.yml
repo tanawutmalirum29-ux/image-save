@@ -6,6 +6,13 @@ on:
       - 'android/**'
       - '.github/workflows/android-build.yml'
     tags: ['android-v*']
+  pull_request:
+    paths:
+      - 'public/**'
+      - 'src/**'
+      - 'test/**'
+      - 'android/**'
+      - '.github/workflows/android-build.yml'
   workflow_dispatch:
 permissions:
   contents: read

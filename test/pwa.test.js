@@ -48,7 +48,7 @@ test('web uses server quota and preserves legacy offline safety',()=>{
   assert.match(app,/ImageVaultAndroid\/3/);
   assert.doesNotMatch(app,/file\.size>MAX_UPLOAD|ไฟล์เกิน 9\.989 GB/);
   assert.match(app,/file\.size>LEGACY_MAX\?await uploadLargeWeb/);
-  assert.match(app,/item\.sizeBytes>LEGACY_MAX/);
+  assert.match(app,/item\.sizeBytes>local\.MAX_FILE/);
   assert.match(html,/id="uploadLimitHint"/);
 });
 
@@ -75,4 +75,23 @@ test('gallery sorts and filters the entire collection before slicing visible car
   assert.match(read('app.js'),/gallery\.select\(collection/);
   assert.match(read('app.js'),/clearGallery\(\)/);
   assert.match(read('sw.js'),/gallery-cache\.js/);
+});
+
+test('offline preferences, encrypted covers and full-file status are wired to the UI',()=>{
+  const app=read('app.js'),html=read('index.html'),offline=read('offline.js');
+  for(const id of ['prefCover','prefAuto','prefBackground','prefKeepUpload','prefLimit','offlineSettingsDialog','openSort','sortOptions','onlyReady','uploadQueueMenu'])assert.ok(html.includes('id="'+id+'"'),id);
+  assert.match(app,/local\.saveCover\(item,key,data\)/);
+  assert.match(app,/local\.cover\(id,key\)/);
+  assert.match(app,/localIds\.has\(id\)/);
+  assert.match(app,/navigator\.connection\?\.type==='wifi'/);
+  assert.match(app,/local\.save\(\{id:t\.id/);
+  assert.match(app,/local\.save\(\{id:result\.id/);
+  assert.match(app,/pendingUpload:true/);
+  assert.match(app,/autoController\?\.abort\(\)/);
+  assert.match(app,/applySort\(option\.value\)/);
+  assert.match(offline,/indexedDB\.open\('vault-encrypted-v1',2\)/);
+  assert.match(offline,/b\.slice\(offset,offset\+BLOCK\)/);
+  assert.match(offline,/id\+':media:'\+offset/);
+  assert.match(offline,/b\.format!==2/);
+  assert.match(offline,/coverMeta/);
 });
