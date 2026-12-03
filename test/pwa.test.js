@@ -89,7 +89,7 @@ test('offline preferences, encrypted covers and full-file status are wired to th
   assert.match(app,/pendingUpload:true/);
   assert.match(app,/autoController\?\.abort\(\)/);
   assert.match(app,/applySort\(option\.value\)/);
-  assert.match(offline,/indexedDB\.open\('vault-encrypted-v1',3\)/);
+  assert.match(offline,/indexedDB\.open\('vault-encrypted-v1',4\)/);
   assert.match(offline,/b\.slice\(offset,offset\+BLOCK\)/);
   assert.match(offline,/id\+':media:'\+offset/);
   assert.match(offline,/b\.format!==2/);
