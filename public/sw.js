@@ -1,4 +1,4 @@
-const CACHE='vault-shell-v8-gallery-cache';
+const CACHE='vault-shell-v9-offline-library';
 const SHELL=['/','/app.js','/gallery-cache.js','/offline.js','/style.css','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const c=await caches.open(CACHE);
