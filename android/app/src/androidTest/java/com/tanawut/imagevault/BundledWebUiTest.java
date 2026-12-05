@@ -1,0 +1,194 @@
+package com.tanawut.imagevault;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebView;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import static org.junit.Assert.*;
+
+/** Runs the installed APK's actual WebView, packaged resources, CSS, encryption and IndexedDB. */
+@RunWith(AndroidJUnit4.class)
+public final class BundledWebUiTest {
+    private static final String ORIGIN="https://vault-bundle.test";
+    private ActivityScenario<MainActivity> scenario;
+
+    @Test public void bundledScreenAndSettingsWorkWithoutAWebServer() throws Exception {
+        Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SharedPreferences prefs=context.getSharedPreferences("vault-config",Context.MODE_PRIVATE);
+        String previous=prefs.getString("origin",null);
+        assertTrue(prefs.edit().putString("origin",ORIGIN).commit());
+        try(ActivityScenario<MainActivity> opened=ActivityScenario.launch(MainActivity.class)){
+            scenario=opened;
+            // .test has no deployed vault. The real WebView must get HTML, JS and CSS from APK assets.
+            awaitTrue("location.origin==='"+ORIGIN+"' && document.readyState==='complete'"
+                +" && !!window.VaultOffline && !!window.VaultGalleryCache && !!window.VaultTransfer"
+                +" && typeof document.getElementById('offlineSettings')?.onclick==='function'",
+                "Bundled UI did not load from the APK",30000);
+            assertEquals("true",evaluate("location.pathname==='/__vault_app__/"+BuildConfig.VERSION_CODE+"/index.html'"));
+            assertEquals("true",evaluate("getComputedStyle(document.querySelector('.top')).position==='sticky'"));
+            assertEquals("true",evaluate("innerWidth>=280 && innerWidth<=650"));
+
+            // Only API responses are fixtures. The production UI and local crypto remain unmodified.
+            evaluate(API_FIXTURE);
+            awaitTrue("window.__fixtureLogin==='submitted' && !document.getElementById('appView').classList.contains('hidden')"
+                +" && !document.getElementById('loginButton').disabled && window.VaultOffline.ready()",
+                "Fixture login did not open the real app UI",30000);
+            assertEquals("true",evaluate("document.getElementById('offlineSettings').textContent.trim()==='ตั้งค่า'"
+                +" && !!document.getElementById('offlineSettings').closest('.top')"
+                +" && !document.getElementById('offlineSettings').closest('details')"));
+
+            tap("#offlineSettings");
+            awaitSettingsReady();
+            geometry("#saveOfflineSettings");
+            geometry(".settings-header [data-close=offlineSettingsDialog]");
+            assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent.includes('ติดมากับ APK')"));
+
+            evaluate("document.getElementById('mobileDown').value='45';document.getElementById('mobileUp').value='22';"
+                +"document.querySelector('#offlineSettingsDialog .settings-body').scrollTop=100000;true");
+            awaitTrue("document.querySelector('#offlineSettingsDialog .settings-body').scrollTop>0","Settings body did not scroll",5000);
+            // The long settings body must not push Save or Close outside the mobile viewport.
+            geometry(".settings-header [data-close=offlineSettingsDialog]");
+            tap("#saveOfflineSettings");
+            awaitTrue("!document.getElementById('offlineSettingsDialog').open","Save did not close settings",10000);
+
+            tap("#offlineSettings");
+            awaitSettingsReady();
+            assertEquals("true",evaluate("document.getElementById('mobileDown').value==='45' && document.getElementById('mobileUp').value==='22'"));
+            tap(".settings-header [data-close=offlineSettingsDialog]");
+            awaitTrue("!document.getElementById('offlineSettingsDialog').open","Close button did not close settings",5000);
+            assertEquals("[]",decodeString(evaluate("JSON.stringify(window.__fixtureErrors)")));
+            assertEquals("false",evaluate("window.__fixtureRequests.includes('/api/download-tickets')"));
+        }finally{
+            scenario=null;
+            SharedPreferences.Editor restore=prefs.edit();
+            if(previous==null)restore.remove("origin");else restore.putString("origin",previous);
+            restore.commit();
+        }
+    }
+
+    private void awaitSettingsReady() throws Exception {
+        awaitTrue("document.getElementById('offlineSettingsDialog').open"
+            +" && !document.getElementById('offlineSettingsDialog').hasAttribute('aria-busy')"
+            +" && !document.getElementById('saveOfflineSettings').disabled",
+            "Settings did not become usable",15000);
+    }
+
+    private String evaluate(String javascript) throws Exception {
+        CountDownLatch done=new CountDownLatch(1);
+        AtomicReference<String> result=new AtomicReference<>();
+        AtomicReference<Throwable> failure=new AtomicReference<>();
+        scenario.onActivity(activity->{
+            try{
+                WebView view=findWebView(activity.findViewById(android.R.id.content));
+                if(view==null)throw new AssertionError("MainActivity has no WebView");
+                view.evaluateJavascript(javascript,value->{result.set(value);done.countDown();});
+            }catch(Throwable error){failure.set(error);done.countDown();}
+        });
+        assertTrue("WebView JavaScript callback timed out",done.await(8,TimeUnit.SECONDS));
+        if(failure.get()!=null)throw new AssertionError("WebView evaluation failed",failure.get());
+        return result.get();
+    }
+
+    private void awaitTrue(String expression,String message,long timeout) throws Exception {
+        long end=SystemClock.uptimeMillis()+timeout;
+        String last="";
+        do{
+            last=evaluate("Boolean("+expression+")");
+            if("true".equals(last))return;
+            SystemClock.sleep(100);
+        }while(SystemClock.uptimeMillis()<end);
+        String state=evaluate("JSON.stringify({url:location.href,ready:document.readyState,fixture:window.__fixtureLogin,"
+            +"loginError:document.getElementById('loginError')?.textContent,settingsError:document.getElementById('offlineSettingsStatus')?.textContent})");
+        fail(message+"; last="+last+"; page="+state);
+    }
+
+    private JSONObject geometry(String selector) throws Exception {
+        String code="(()=>{const e=document.querySelector("+JSONObject.quote(selector)+"),r=e.getBoundingClientRect(),"
+            +"x=r.left+r.width/2,y=r.top+r.height/2;return JSON.stringify({x,y,left:r.left,top:r.top,right:r.right,bottom:r.bottom,"
+            +"width:r.width,height:r.height,viewportWidth:innerWidth,viewportHeight:innerHeight,hit:e.contains(document.elementFromPoint(x,y)),disabled:!!e.disabled});})()";
+        JSONObject box=new JSONObject(decodeString(evaluate(code)));
+        assertTrue(selector+" must be a visible 44px tap target: "+box,
+            box.getDouble("width")>=44 && box.getDouble("height")>=44
+            && box.getDouble("left")>=-1 && box.getDouble("top")>=-1
+            && box.getDouble("right")<=box.getDouble("viewportWidth")+1
+            && box.getDouble("bottom")<=box.getDouble("viewportHeight")+1
+            && box.getBoolean("hit") && !box.getBoolean("disabled"));
+        return box;
+    }
+
+    private void tap(String selector) throws Exception {
+        JSONObject box=geometry(selector);
+        double cssX=box.getDouble("x"),cssY=box.getDouble("y"),cssWidth=box.getDouble("viewportWidth");
+        float[] point=new float[2];
+        scenario.onActivity(activity->{
+            WebView view=findWebView(activity.findViewById(android.R.id.content));
+            assertNotNull(view);int[] position=new int[2];view.getLocationOnScreen(position);
+            float scale=(float)(view.getWidth()/cssWidth);
+            point[0]=position[0]+(float)cssX*scale;point[1]=position[1]+(float)cssY*scale;
+        });
+        long now=SystemClock.uptimeMillis();
+        MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,point[0],point[1],0);
+        MotionEvent up=MotionEvent.obtain(now,now+80,MotionEvent.ACTION_UP,point[0],point[1],0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try{
+            InstrumentationRegistry.getInstrumentation().sendPointerSync(down);
+            SystemClock.sleep(80);
+            InstrumentationRegistry.getInstrumentation().sendPointerSync(up);
+        }finally{down.recycle();up.recycle();}
+    }
+
+    private static String decodeString(String encoded) throws Exception {
+        Object value=new JSONTokener(encoded).nextValue();
+        assertTrue("Expected a JavaScript string, got "+encoded,value instanceof String);
+        return (String)value;
+    }
+
+    private static WebView findWebView(View view){
+        if(view instanceof WebView)return (WebView)view;
+        if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++){WebView found=findWebView(group.getChildAt(i));if(found!=null)return found;}}
+        return null;
+    }
+
+    private static final String API_FIXTURE="""
+        (()=>{
+          window.__fixtureErrors=[];window.__fixtureRequests=[];window.__fixtureLogin='pending';
+          addEventListener('error',event=>window.__fixtureErrors.push(String(event.message)));
+          addEventListener('unhandledrejection',event=>window.__fixtureErrors.push(String(event.reason)));
+          window.fetch=async(input,options={})=>{
+            const path=new URL(typeof input==='string'?input:input.url,location.href).pathname;
+            window.__fixtureRequests.push(path);
+            let data,status=200;
+            if(path==='/api/login'||path==='/api/logout')data={ok:true};
+            else if(path==='/api/capabilities')data={version:'instrumentation-fixture',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}};
+            else if(path==='/api/images'||path==='/api/albums')data={items:[],cursor:null};
+            else if(path==='/api/storage')data={usedBytes:0,limitBytes:9990000000,remainingBytes:9990000000,reserveBytes:0,maxUploadBytes:9990000000};
+            else{status=404;data={error:'Unexpected fixture endpoint: '+path};window.__fixtureErrors.push(data.error);}
+            return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
+          };
+          (async()=>{
+            await window.VaultOffline.clear();
+            await window.VaultOffline.unlock('instrumentation-fixture-password',true);
+            await window.VaultOffline.setSettings({auto:false,nativeBackground:false,cover:false});
+            window.VaultOffline.lock();
+            document.getElementById('password').value='instrumentation-fixture-password';
+            document.getElementById('loginForm').requestSubmit();
+            window.__fixtureLogin='submitted';
+          })().catch(error=>{window.__fixtureErrors.push(String(error));window.__fixtureLogin='failed';});
+          return true;
+        })()
+        """;
+}

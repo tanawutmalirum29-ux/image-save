@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,mkdirSync,cpSync,rmSync,writeFileSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+import vm from 'node:vm';
+import {ASSETS,packAndroidWeb} from '../scripts/pack-android-web.mjs';
+
+const root=fileURLToPath(new URL('..',import.meta.url));
+const sandbox=t=>{const dir=mkdtempSync(join(tmpdir(),'vault-apk-shell-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return dir;};
+function fixture(dir){
+    mkdirSync(join(dir,'public'),{recursive:true});mkdirSync(join(dir,'android'),{recursive:true});
+    for(const name of ASSETS)cpSync(join(root,'public',name),join(dir,'public',name));
+    cpSync(join(root,'android/version.properties'),join(dir,'android/version.properties'));
+}
+
+test('APK ships all UI dependencies under its versioned same-origin namespace',t=>{
+    const output=sandbox(t),result=packAndroidWeb({root,output});
+    assert.match(result.prefix,/^\/__vault_app__\/\d+\/$/);
+    const html=readFileSync(join(result.directory,'index.html'),'utf8');
+    for(const match of html.matchAll(/\b(?:src|href)=["'](\/[^"']*)["']/g))assert.ok(match[1].startsWith(result.prefix),match[1]);
+    for(const name of ['app.js','gallery-cache.js','transfer.js','offline.js','style.css']){
+        assert.ok(html.includes(result.prefix+name),name);
+        assert.deepEqual(readFileSync(join(result.directory,name)),readFileSync(join(root,'public',name)),name+' unchanged bytes');
+    }
+    const manifest=JSON.parse(readFileSync(join(result.directory,'manifest.webmanifest'),'utf8'));
+    assert.equal(manifest.start_url,result.prefix+'index.html');assert.equal(manifest.scope,result.prefix);
+    for(const icon of manifest.icons)assert.ok(icon.src.startsWith(result.prefix));
+    assert.deepEqual(readdirSync(result.directory).sort(),[...ASSETS,'bundle.json'].sort());
+    assert.ok(!ASSETS.includes('sw.js'));assert.ok(!ASSETS.some(name=>name.startsWith('api/')));
+});
+
+test('APK packaging rejects missing web dependencies before replacing a valid bundle',t=>{
+    const dir=sandbox(t);fixture(dir);const output=join(dir,'out');
+    const result=packAndroidWeb({root:dir,output}),before=readFileSync(join(result.directory,'bundle.json'));
+    rmSync(join(dir,'public/transfer.js'));
+    assert.throws(()=>packAndroidWeb({root:dir,output}),/transfer\.js/);
+    assert.deepEqual(readFileSync(join(result.directory,'bundle.json')),before);
+});
+
+test('APK packaging fails when the UI refers to an asset outside its allowlist',t=>{
+    const dir=sandbox(t);fixture(dir);
+    const file=join(dir,'public/index.html');writeFileSync(file,readFileSync(file,'utf8')+'\n<script src="/old-ui.js"></script>');
+    assert.throws(()=>packAndroidWeb({root:dir,output:join(dir,'out')}),/Unbundled static dependency: \/old-ui\.js/);
+});
+
+test('root service worker leaves the versioned APK shell to native interception',()=>{
+    const listeners={};
+    const context={self:{location:{origin:'https://vault.example.com'},addEventListener:(event,fn)=>listeners[event]=fn},URL};
+    vm.runInNewContext(readFileSync(join(root,'public/sw.js'),'utf8'),context);
+    for(const name of ASSETS){
+        let handled=false;
+        listeners.fetch({request:{method:'GET',url:'https://vault.example.com/__vault_app__/14/'+name,mode:name==='index.html'?'navigate':'cors'},respondWith:()=>{handled=true;}});
+        assert.equal(handled,false,name+' must not use the root web cache');
+    }
+});

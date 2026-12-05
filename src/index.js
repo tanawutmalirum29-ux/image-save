@@ -40,6 +40,7 @@ function storageInfo(env,usedBytes){
   return {usedBytes,limitBytes,freeBytes:FREE_STORAGE,reserveBytes:Math.max(0,FREE_STORAGE-limitBytes),remainingBytes,multipartMaxBytes:MAX_MULTIPART_BYTES,maxUploadBytes:maxMultipartForBudget(remainingBytes)};
 }
 const MULTIPART_TTL = 6 * 60 * 60;
+const OFFLINE_TTL = 8 * 60 * 60, OFFLINE_PART = 256 * 1024, OFFLINE_MAX = 1024 * 1024 * 1024;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
 const SESSION_COOKIE = 'image_vault_session';
@@ -133,6 +134,22 @@ async function uploadTicket(request,env){
     return p;
   }catch{return null;}
 }
+// Read-only, short-lived capability for one immutable object. It deliberately
+// survives UI logout, but cannot list the vault, write files or read another ID.
+async function downloadTicket(request,env){
+  if(!env.VAULT_VIEW_PASSWORD||!env.VAULT_SESSION_SECRET)return null;
+  const token=request.headers.get('x-vault-download-ticket')||'';
+  if(!token||token.length>2048)return null;
+  const [body,sig,extra]=token.split('.');
+  if(!body||!sig||extra)return null;
+  try{
+    if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
+    const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
+    if(p.sub!=='vault-offline-v1'||!ID_RE.test(p.id||'')||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+OFFLINE_TTL||!Number.isSafeInteger(p.size)||p.size<1||p.size>OFFLINE_MAX||typeof p.etag!=='string'||!p.etag||p.etag.length>256||typeof p.key!=='string'||!p.key.startsWith('users/'+p.owner+'/images/')||!p.key.split('/').pop().match(new RegExp('(?:^|_)'+p.id+'\\.(?:png|jpg|webp|mp4|webm|mov)$','i')))return null;
+    return p;
+  }catch{return null;}
+}
+
 function renamedName(value,mime){
   if(typeof value!=='string'||/[\u0000-\u001f\u007f/\\]/.test(value))return '';
   const name=value.trim(),ext=MEDIA_TYPES.get(mime);
@@ -462,7 +479,7 @@ async function multipartUpload(request,env,url,p){
     if(!(await bucket.head(indexKey(p.owner,p.id))))await bucket.put(indexKey(p.owner,p.id),JSON.stringify({key,mime:p.mime,sizeBytes:p.size}),{httpMetadata:{contentType:'application/json'}});
     let warning;
     if(p.album&&await bucket.head(albumKey(p.owner,p.album)))try{await addMember(bucket,p.owner,p.album,p.id,key);}catch{warning='File saved; album assignment failed';}
-    return json({completed:true,next:count,chunkSize:MULTIPART_CHUNK,...(warning?{warning}:{})});
+    return json({id:p.id,completed:true,next:count,chunkSize:MULTIPART_CHUNK,...(warning?{warning}:{})});
   }
   if(completed){
     if(action==='status'||action==='finish')return finishIndex();
@@ -795,6 +812,17 @@ async function handleViewer(request, env, url) {
     if(p){const revoked=await authCall(env,'session:'+p.sid,'revoke',{exp:p.exp});if(!revoked.ok)return json({error:'ไม่สามารถยกเลิกเซสชันได้'},503,{'set-cookie':clearCookie()});}
     return json({ok:true},200,{'set-cookie':clearCookie()});
   }
+  if(url.pathname==='/api/background-download'&&request.method==='GET'){
+    const p=await downloadTicket(request,env);if(!p)return json({error:'Download ticket expired or invalid'},401);
+    const raw=request.headers.get('range')||'',m=/^bytes=(\d+)-(\d+)$/.exec(raw);
+    if(!m)return json({error:'Range required'},416);
+    const start=Number(m[1]),end=Number(m[2]);
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>=p.size||end-start+1>OFFLINE_PART)return json({error:'Invalid range'},416);
+    const object=await env.IMAGE_BUCKET.get(p.key,{range:{offset:start,length:end-start+1}});
+    if(!object)return json({error:'Not found'},404);
+    if(object.size!==p.size||object.httpEtag!==p.etag){try{await object.body?.cancel();}catch{}return json({error:'Object changed'},409);}
+    return contentResponse(object,false,{offset:start,length:end-start+1});
+  }
   if(url.pathname==='/api/background-upload-chunks'&&request.method==='POST'){
     const p=await uploadTicket(request,env);if(!p)return json({error:'Upload ticket expired or invalid'},401);
     return chunkUpload(request,env,url,p);
@@ -821,11 +849,27 @@ async function handleViewer(request, env, url) {
   const owner = await viewerOwner(env);
   if(url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/'))return handleProjects(request,env,url,owner);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
+  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
     return json(storageInfo(env,usedBytes));
   }
   if (url.pathname === '/api/albums' || url.pathname.startsWith('/api/albums/')) return handleAlbums(request,env,url,owner);
+  if(url.pathname==='/api/download-tickets'&&request.method==='POST'){
+    if(Number(request.headers.get('content-length')||0)>8192)return json({error:'Invalid batch'},413);
+    const raw=await request.text();if(raw.length>8192)return json({error:'Invalid batch'},413);
+    let body;try{body=JSON.parse(raw);}catch{return json({error:'Invalid batch'},400);}
+    const ids=body?.ids;
+    if(!Array.isArray(ids)||ids.length<1||ids.length>100||ids.some(id=>typeof id!=='string'||!ID_RE.test(id)))return json({error:'Invalid IDs'},400);
+    const tickets=[],secret=await sessionSecret(env),exp=Math.floor(Date.now()/1000)+OFFLINE_TTL;
+    for(const id of new Set(ids)){
+      const key=await getObjectKey(env.IMAGE_BUCKET,owner,id),object=key&&await env.IMAGE_BUCKET.head(key);
+      if(!object||!Number.isSafeInteger(object.size)||object.size<1||object.size>OFFLINE_MAX||!object.httpEtag)continue;
+      const p={sub:'vault-offline-v1',owner,id,key,size:object.size,etag:object.httpEtag,exp};
+      tickets.push({id,size:p.size,etag:p.etag,exp,ticket:await signSession(secret,p)});
+    }
+    return json({tickets});
+  }
   if(url.pathname==='/api/upload-tickets'&&request.method==='POST'){
     if(Number(request.headers.get('content-length')||0)>32768)return json({error:'Invalid batch'},413);
     const raw=await request.text();if(raw.length>32768)return json({error:'Invalid batch'},413);
@@ -839,7 +883,7 @@ async function handleViewer(request, env, url) {
       if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>max)return json({error:modern?'ขนาดไฟล์เกินโควตาคลังหรือข้อจำกัด Multipart หรือชนิดไฟล์ไม่รองรับ':'ขนาดไฟล์เกิน 50 MiB หรือชนิดไฟล์ไม่รองรับ'},400);
       entries.push({sub:modern?'vault-upload-v2':'vault-upload-v1',owner,id:crypto.randomUUID(),name,mime:f.mime,size:f.size,album,createdAt:Date.now(),exp:Math.floor(Date.now()/1000)+(modern?MULTIPART_TTL:7200)});
     }
-    return json({tickets:await Promise.all(entries.map(async p=>({ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
+    return json({tickets:await Promise.all(entries.map(async p=>({id:p.id,name:p.name,createdAt:p.createdAt,ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
   }
   if(url.pathname==='/api/upload-check'&&request.method==='GET'){
     const mime=url.searchParams.get('mime'),raw=url.searchParams.get('name')||'';
@@ -1034,7 +1078,7 @@ export class VaultQuota {
 function isQuotaRoute(request,url) {
   if((url.pathname==='/api/storage'||url.pathname==='/internal/v1/storage')&&request.method==='GET')return true;
   if(['GET','HEAD'].includes(request.method))return false;
-  if(url.pathname==='/api/login'||url.pathname==='/api/logout')return false;
+  if(url.pathname==='/api/login'||url.pathname==='/api/logout'||url.pathname==='/api/download-tickets')return false;
   return url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/');
 }
 export default {

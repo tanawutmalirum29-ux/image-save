@@ -48,7 +48,7 @@ test('web uses server quota and preserves legacy offline safety',()=>{
   assert.match(app,/ImageVaultAndroid\/3/);
   assert.doesNotMatch(app,/file\.size>MAX_UPLOAD|ไฟล์เกิน 9\.989 GB/);
   assert.match(app,/file\.size>LEGACY_MAX\?await uploadLargeWeb/);
-  assert.match(app,/item\.sizeBytes>LEGACY_MAX/);
+  assert.match(app,/item\.sizeBytes>local\.MAX_FILE/);
   assert.match(html,/id="uploadLimitHint"/);
 });
 
@@ -75,4 +75,65 @@ test('gallery sorts and filters the entire collection before slicing visible car
   assert.match(read('app.js'),/gallery\.select\(collection/);
   assert.match(read('app.js'),/clearGallery\(\)/);
   assert.match(read('sw.js'),/gallery-cache\.js/);
+});
+
+test('offline preferences, encrypted covers and full-file status are wired to the UI',()=>{
+  const app=read('app.js'),html=read('index.html'),offline=read('offline.js');
+  for(const id of ['prefCover','prefAuto','prefBackground','prefKeepUpload','prefLimit','offlineSettingsDialog','openSort','sortOptions','onlyReady','uploadQueueMenu'])assert.ok(html.includes('id="'+id+'"'),id);
+  assert.match(app,/local\.saveCover\(item,key,data\)/);
+  assert.match(app,/local\.cover\(id,key\)/);
+  assert.match(app,/localIds\.has\(id\)/);
+  assert.match(app,/navigator\.connection\?\.type==='wifi'/);
+  assert.match(app,/local\.save\(\{id:t\.id/);
+  assert.match(app,/local\.save\(\{id:result\.id/);
+  assert.match(app,/pendingUpload:true/);
+  assert.match(app,/autoController\?\.abort\(\)/);
+  assert.match(app,/applySort\(option\.value\)/);
+  assert.match(offline,/indexedDB\.open\('vault-encrypted-v1',4\)/);
+  assert.match(offline,/b\.slice\(offset,offset\+BLOCK\)/);
+  assert.match(offline,/id\+':media:'\+offset/);
+  assert.match(offline,/b\.format!==2/);
+  assert.match(offline,/coverMeta/);
+});
+
+test('transfer profiles and bounded offline ranges are wired',()=>{
+  const app=read('app.js'),html=read('index.html'),offline=read('offline.js');
+  for(const id of ['mobileDown','mobileUp','wifiDown','wifiUp','prefParallel','clearPartials','pauseOfflineAction'])assert.ok(html.includes('id="'+id+'"'),id);
+  assert.match(read('sw.js'),/transfer\.js/);
+  assert.match(app,/transfer\.download\(/);
+  assert.match(app,/range:'bytes='\+start\+'-'\+end/);
+  assert.match(app,/syncNativePolicy\(/);
+  assert.match(offline,/format:3/);
+  assert.match(offline,/partialBytes/);
+  assert.match(offline,/seal\(k,await b\.arrayBuffer\(\),item\.id\+':media:'\+offset\)/);
+});
+test('range pacing obeys low cap and keeps committed checkpoint after interruption',async()=>{
+  const ctx={window:{},Blob};vm.runInNewContext(read('transfer.js'),ctx);
+  const {download,rangeLength}=ctx.window.VaultTransfer;
+  assert.equal(rangeLength(90000,30),30000);assert.equal(rangeLength(90000,0),90000);
+  const item={id:'test',sizeBytes:50000},part=20000;let saved=null,clock=0,stop=false,first=[];
+  const opts={item,part,checkpoint:async()=>saved,load:async(start,end)=>{first.push(start);return {status:206,headers:{get:n=>n==='etag'?'"v1"':'bytes '+start+'-'+end+'/'+item.sizeBytes},arrayBuffer:async()=>new ArrayBuffer(end-start+1)};},append:async(i,offset,etag,blob)=>{saved={offset:offset+blob.size,etag,total:i.sizeBytes};if(saved.offset===20000)stop=true;return saved;},finish:async()=>saved.offset,discard:async()=>{saved=null;},rate:async()=>10,guard:async()=>!stop,now:()=>clock,sleep:async ms=>{clock+=ms;}};
+  await assert.rejects(download(opts),/พักดาวน์โหลด/);
+  assert.equal(saved.offset,20000);assert.equal(clock,2000);
+  stop=false;first=[];opts.append=async(i,offset,etag,blob)=>saved={offset:offset+blob.size,etag,total:i.sizeBytes};
+  assert.equal(await download(opts),50000);assert.equal(first[0],20000);assert.equal(clock,5000);
+});
+test('range validator refuses a changed object or a full response',()=>{
+  const ctx={window:{}};vm.runInNewContext(read('transfer.js'),ctx);
+  const {checkRange}=ctx.window.VaultTransfer;
+  const res={status:206,headers:{get:n=>n==='etag'?'"new"':'bytes 0-9/20'}};
+  assert.throws(()=>checkRange(res,0,9,20,'"old"'),/เปลี่ยนแล้ว/);
+  assert.throws(()=>checkRange({...res,status:200},0,9,20,''),/ดาวน์โหลดต่อ/);
+});
+
+test('native download queue survives UI lock without exposing the vault key',()=>{
+  const app=read('app.js'),offline=read('offline.js'),html=read('index.html');
+  assert.match(app,/window\.VaultDownload&&prefs\.nativeBackground/);
+  assert.match(app,/downloadNativeCall\(\{op:'start',jobs:payload\}\)/);
+  assert.match(app,/\$\('logout'\)\.onclick=lockApp/);
+  assert.match(app,/await local\.importNativePiece\(job,offset,r\.data\)/);
+  assert.match(offline,/item\.id\+':native-job'/);
+  assert.match(offline,/vault-native-v1:/);
+  assert.match(offline,/nativeBackground:true/);
+  assert.match(html,/id="nativeDownloadPause"/);
 });
