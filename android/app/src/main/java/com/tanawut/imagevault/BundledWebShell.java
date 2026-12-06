@@ -16,8 +16,11 @@ final class BundledWebShell {
     private final String origin;
     private final int version;
     private final Map<String,String> headers;
+    final WebUiUpdate updates;
+    final WebUiUpdate.Snapshot snapshot;
     BundledWebShell(Context context,String origin,int version){
         this.context=context.getApplicationContext();this.origin=origin;this.version=version;
+        updates=new WebUiUpdate(this.context,origin,version);snapshot=updates.load();
         Map<String,String> h=new HashMap<>();
         h.put("Cache-Control","no-store");
         h.put("X-Content-Type-Options","nosniff");
@@ -36,7 +39,7 @@ final class BundledWebShell {
         String name=WebShellPolicy.assetName(origin,url,request.getMethod(),version);
         if(name==null)return error(404,"Not Found");
         try{
-            InputStream data=context.getAssets().open("vault-shell/"+name);
+            InputStream data=snapshot==null?context.getAssets().open("vault-shell/"+name):new ByteArrayInputStream(snapshot.assets.get(name));
             return new WebResourceResponse(WebShellPolicy.mime(name),name.endsWith(".png")?null:"UTF-8",200,"OK",headers,data);
         }catch(IOException e){return error(500,"Missing APK Asset");}
     }
