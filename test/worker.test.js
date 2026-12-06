@@ -352,6 +352,46 @@ test('filename duplicates are skipped before upload, across albums and multipart
   assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,201]);
 });
 
+test('offline proof verifies every range, rejects mismatches and is private; mixed native tickets skip known duplicates without writes',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const chunk=8*1024*1024,bytes=new Uint8Array(chunk+17);
+  bytes.set([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);bytes[chunk+16]=123;
+  const upload=await call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':'existing.mp4'});
+  assert.equal(upload.status,201);const {id}=await upload.json();
+  const proof=(offset,extra={})=>'/api/images/'+id+'/offline-proof?'+new URLSearchParams({offset:String(offset),size:String(bytes.length),mime:'video/mp4',...extra});
+  const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
+  assert.equal((await worker.fetch(req(proof(0)),e)).status,401);
+  assert.equal((await call(proof(0),'GET',null,{origin:'https://other.test'})).status,403);
+  assert.equal((await call(proof(0,{size:String(bytes.length-1)}))).status,409);
+  assert.equal((await call(proof(0,{mime:'video/webm'}))).status,409);
+  assert.equal((await call(proof(1))).status,400);
+  assert.equal((await call(proof(chunk))).status,400);
+  const response=await call(proof(0));assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+  const first=await response.json();assert.equal(first.item.id,id);assert.equal(first.item.name,'existing.mp4');assert.equal(first.length,chunk);assert.equal(first.sha256,await digest(bytes.subarray(0,chunk)));
+  const final=await (await call(proof(chunk,{revision:first.revision}))).json();assert.equal(final.length,17);assert.equal(final.sha256,await digest(bytes.subarray(chunk)));
+  const changed=bytes.slice(chunk);changed[16]^=1;assert.notEqual(final.sha256,await digest(changed));
+  assert.equal((await call(proof(chunk,{revision:'different-revision'}))).status,409);
+  assert.equal((await call(proof(0).replace(id,crypto.randomUUID()))).status,404);
+  const before=(await (await call('/api/storage')).json()).usedBytes;
+  const issue=await call('/api/upload-tickets','POST',JSON.stringify({protocol:2,reuseOffline:true,files:[{name:'EXISTING.mp4',mime:'video/mp4',size:bytes.length},{name:'new.mp4',mime:'video/mp4',size:17}]}));
+  assert.equal(issue.status,200);const batch=await issue.json();assert.equal(batch.reuseOffline,true);assert.equal(batch.tickets[0].skipExistingId,id);assert.equal(batch.tickets[1].skipExistingId,undefined);
+  const headers={'x-vault-upload-ticket':batch.tickets[0].ticket};
+  for(const action of ['status','part&index=0','finish']){
+    const result=await worker.fetch(req('/api/background-upload-chunks?action='+action,'POST',null,headers),e);
+    assert.equal(result.status,200);const data=await result.json();assert.equal(data.duplicate,true);assert.equal(data.id,id);assert.equal(data.completed,true);
+  }
+  assert.equal((await (await call('/api/storage')).json()).usedBytes,before);
+  assert.equal((await (await call('/api/images')).json()).items.length,1);
+  // Even if the duplicate is deleted after ticket issuance, this signed
+  // no-op ticket must not recreate it or consume quota.
+  assert.equal((await call('/api/images/'+id,'DELETE')).status,200);
+  const skipped=await worker.fetch(req('/api/background-upload-chunks?action=status','POST',null,headers),e);
+  assert.equal((await skipped.json()).duplicate,true);
+  assert.equal((await (await call('/api/images')).json()).items.length,0);
+});
+
 test('project file storage keeps latest, supports arbitrary files and requires password to delete project',async()=>{
   const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
   const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
