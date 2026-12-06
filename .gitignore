@@ -9,3 +9,6 @@ android/**/build/
 android/local.properties
 *.jks
 *.keystore
+
+# Generated public Android UI update bundles (created before deploy)
+public/__vault_update__/

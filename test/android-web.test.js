@@ -55,3 +55,20 @@ test('root service worker leaves the versioned APK shell to native interception'
         assert.equal(handled,false,name+' must not use the root web cache');
     }
 });
+
+
+test('public Android update bundle uses exact APK assets and content-addressed files',async t=>{
+    const {publishAndroidWeb}=await import('../scripts/publish-android-web.mjs');
+    const {createHash}=await import('node:crypto');
+    const dir=sandbox(t);fixture(dir);const output=join(dir,'updates');
+    const one=publishAndroidWeb({root:dir,output});
+    for(const [name,asset] of Object.entries(one.assets)){
+        const bytes=readFileSync(join(output,String(one.versionCode),asset.sha256,name));
+        assert.equal(bytes.length,asset.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),asset.sha256);
+    }
+    assert.deepEqual(JSON.parse(readFileSync(join(output,String(one.versionCode),'manifest.json'),'utf8')),one);
+    const file=join(dir,'public/style.css');writeFileSync(file,readFileSync(file,'utf8')+'\n/* changed */');
+    const two=publishAndroidWeb({root:dir,output});
+    assert.notEqual(two.assets['style.css'].sha256,one.assets['style.css'].sha256);
+    for(const name of ASSETS.filter(n=>n!=='style.css'))assert.equal(two.assets[name].sha256,one.assets[name].sha256);
+});

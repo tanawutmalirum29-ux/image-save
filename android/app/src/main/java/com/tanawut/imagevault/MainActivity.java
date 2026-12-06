@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
             @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError err){if(req.isForMainFrame()){mainError=true;showError("เปิดคลังไม่ได้ · ตรวจสอบอินเทอร์เน็ต หรือเข้าออนไลน์ครั้งแรกก่อน");}}
             @Override public void onReceivedHttpError(WebView v,WebResourceRequest req,WebResourceResponse response){if(req.isForMainFrame()&&WebShellPolicy.isBundlePath(req.getUrl().toString())){mainError=true;showError("เปิดหน้าจอแอปไม่ได้ กรุณาตรวจสอบไฟล์ APK ที่ติดตั้ง");}}
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(!allowed(Uri.parse(url))){mainError=true;v.stopLoading();showError("ไม่อนุญาตให้ออกจากโดเมนคลัง");}}
-            @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url)))hideCover();}
+            @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url))){hideCover();if(bundledHome.equals(url))shell.updates.check(false,null);}}
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public void onShowCustomView(View view, CustomViewCallback callback){showFullScreenView(view,callback);}
@@ -120,6 +120,14 @@ public final class MainActivity extends Activity {
         });
         // Origin-scoped message channel; no unrestricted JavascriptInterface.
         if(Build.VERSION.SDK_INT>=29&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+            WebViewCompat.addWebMessageListener(web,"VaultUiUpdate",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
+                if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!bundledHome.equals(view.getUrl()))return;
+                String op=message.getData();
+                if("status".equals(op)){reply.postMessage(shell.snapshot==null?"bundled":"cached");return;}
+                if("reset".equals(op)){shell.updates.reset();reply.postMessage("reset");return;}
+                if(!"check".equals(op))return;
+                reply.postMessage("checking");shell.updates.check(true,status->runOnUiThread(()->{if(view==web&&foreground&&bundledHome.equals(view.getUrl()))reply.postMessage(status);}));
+            });
             WebViewCompat.addWebMessageListener(web,"VaultGallery",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){
                     reply.postMessage("{\"ok\":false,\"error\":\"แอปถูกล็อกหรือโดเมนไม่ถูกต้อง\"}");return;

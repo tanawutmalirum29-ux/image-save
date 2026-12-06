@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {publishAndroidWeb} from './publish-android-web.mjs';
 import {readFileSync,writeFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../public/'+p,import.meta.url));
 const sw=read('sw.js').toString('utf8');
@@ -10,3 +11,5 @@ hash.update(sw.replace(pattern,"const CACHE='vault-shell-build';"));
 const version=hash.digest('hex').slice(0,20);
 writeFileSync(new URL('../public/sw.js',import.meta.url),sw.replace(pattern,"const CACHE='vault-shell-"+version+"';"));
 console.log('Web shell '+version);
+
+publishAndroidWeb();

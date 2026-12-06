@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION='1.0.0-alpha.15';
+  const UI_VERSION='1.0.0-alpha.16';
   const bundledShell=/^\/__vault_app__\/\d+\/index\.html$/.test(location.pathname);
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
   const state={items:[],albums:[],album:'',cursor:null,query:'',generation:0,epoch:0,loading:false,uploading:false,signedIn:false,view:'',member:'',files:[],action:null,storage:null,offlineOnly:false,onlineSession:false,localItems:[],urls:new Map(),viewURL:'',syncing:false};
@@ -155,8 +155,17 @@
     if(galleryMutation(path,String(options.method||'GET').toUpperCase())&&!data.duplicate)invalidateGallery();
     return data;
   }
+  let uiSource='bundled';
+  const uiUpdateMessages={bundled:'ใช้หน้าจอที่ติดมากับ APK',cached:'ใช้หน้าจอล่าสุดที่บันทึกในเครื่อง',checking:'กำลังตรวจสอบและดาวน์โหลดเฉพาะไฟล์ UI ที่เปลี่ยน…',ready:'ดาวน์โหลด UI ใหม่แล้ว · ล็อกและเปิดแอปอีกครั้งเพื่อใช้',unchanged:'หน้าจอในเครื่องตรงกับเซิร์ฟเวอร์แล้ว · เปิดแอปใหม่หากเพิ่งดาวน์โหลด',offline:'ไม่มีอินเทอร์เน็ต · ใช้หน้าจอเดิมได้',wifi:'รอ Wi-Fi',busy:'กำลังตรวจสอบอยู่ · ลองอีกครั้งภายหลัง',unavailable:'ยังรับ UI ใหม่ไม่ได้ · หน้าจอเดิมและข้อมูลออฟไลน์ยังอยู่',reset:'ล้าง UI ที่ดาวน์โหลดแล้ว · เปิดแอปใหม่เพื่อใช้หน้าจอจาก APK'};
+  if(window.VaultUiUpdate){
+    hidden('uiUpdateGroup',false);
+    window.VaultUiUpdate.onmessage=event=>{const status=String(event.data);if(status==='bundled'||status==='cached')uiSource=status;$('uiUpdateStatus').textContent=uiUpdateMessages[status]||uiUpdateMessages.unavailable;};
+    $('uiUpdateCheck').onclick=()=>{window.VaultUiUpdate.postMessage('check');};
+    $('uiUpdateReset').onclick=()=>{window.VaultUiUpdate.postMessage('reset');};
+    window.VaultUiUpdate.postMessage('status');
+  }
   function renderCompatibility(){
-    $('appVersionStatus').textContent='หน้าจอ '+UI_VERSION+(bundledShell?' · ติดมากับ APK':' · เว็บ');
+    $('appVersionStatus').textContent='หน้าจอ '+UI_VERSION+(bundledShell?(uiSource==='cached'?' · UI จากเซิร์ฟเวอร์':' · ติดมากับ APK'):' · เว็บ');
     let text,level='info';
     if(state.offlineOnly||!navigator.onLine)text='ออฟไลน์ · เปิดไฟล์ที่บันทึกแล้วได้ เชื่อมต่อเพื่อตรวจเซิร์ฟเวอร์';
     else if(!serverCapabilities)text='กำลังตรวจว่าเซิร์ฟเวอร์รองรับดาวน์โหลดเบื้องหลังหรือไม่…';

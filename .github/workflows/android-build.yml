@@ -113,7 +113,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Prepare private release signing
-        if: startsWith(github.ref, 'refs/tags/android-v')
+        if: startsWith(github.ref, 'refs/tags/android-v') || github.ref == 'refs/heads/main'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
@@ -126,7 +126,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/vault-release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/vault-release.jks" >> "$GITHUB_ENV"
       - name: Build signed release
-        if: startsWith(github.ref, 'refs/tags/android-v')
+        if: startsWith(github.ref, 'refs/tags/android-v') || github.ref == 'refs/heads/main'
         env:
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(sed -n 's/^VERSION_NAME=//p' android/version.properties)
-          test "$GITHUB_REF_NAME" = "android-v$VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then test "$GITHUB_REF_NAME" = "android-v$VERSION"; fi
           gradle --no-daemon -p android assembleRelease lintRelease
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
       - name: Collect APK
@@ -143,9 +143,10 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
             cp android/app/build/outputs/apk/release/app-release.apk out/ImageVault.apk
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk out/ImageVault-alpha15-debug.apk
-            cp android/app/build/outputs/apk/preview/app-preview.apk out/ImageVault-alpha15.apk
+            cp android/app/build/outputs/apk/debug/app-debug.apk out/ImageVault-alpha16-debug.apk
+            cp android/app/build/outputs/apk/preview/app-preview.apk out/ImageVault-alpha16.apk
           fi
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then cp android/app/build/outputs/apk/release/app-release.apk out/ImageVault.apk; fi
           (cd out && sha256sum *.apk > SHA256SUMS.txt)
       - name: Verify packaged APK assets and signatures
         run: |
@@ -157,12 +158,12 @@ jobs:
           for apk in sorted(Path('out').glob('*.apk')):
               signature=subprocess.check_output([str(tools/'apksigner'),'verify','--verbose','--print-certs',str(apk)],text=True)
               metadata=subprocess.check_output([str(tools/'aapt'),'dump','badging',str(apk)],text=True)
-              package='com.tanawut.imagevault.alpha15' if apk.name=='ImageVault-alpha15.apk' else 'com.tanawut.imagevault.debug' if apk.name.endswith('-debug.apk') else 'com.tanawut.imagevault'
+              package='com.tanawut.imagevault.alpha16' if apk.name=='ImageVault-alpha16.apk' else 'com.tanawut.imagevault.debug' if apk.name.endswith('-debug.apk') else 'com.tanawut.imagevault'
               assert "package: name='"+package+"'" in metadata, metadata
               with zipfile.ZipFile(apk) as z:
                   for name in ['index.html','app.js','style.css','offline.js','transfer.js','gallery-cache.js','bundle.json']:
                       assert 'assets/vault-shell/'+name in z.namelist(),name
-                  assert b'/__vault_app__/15/app.js' in z.read('assets/vault-shell/index.html')
+                  assert b'/__vault_app__/16/app.js' in z.read('assets/vault-shell/index.html')
               report.append(apk.name+'\n'+signature+'\n'+'\n'.join(line for line in metadata.splitlines() if line.startswith(('package:','application-label:','sdkVersion:','targetSdkVersion:'))))
           Path('out/APK-VERIFICATION.txt').write_text('\n\n'.join(report))
           print('Verified APK signatures, package identities, and bundled UI assets')
