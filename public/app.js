@@ -98,7 +98,9 @@
   function closeMenus(){document.querySelectorAll('details.menu[open]').forEach(m=>m.open=false);}
   document.addEventListener('click',e=>{document.querySelectorAll('details.menu[open]').forEach(m=>{if(!m.contains(e.target))m.open=false;});});
   document.querySelectorAll('details.menu').forEach(m=>m.addEventListener('toggle',()=>{if(m.open)document.querySelectorAll('details.menu[open]').forEach(n=>{if(n!==m)n.open=false;});}));
-  function openDialog(id){closeMenus();if(!$(id).open)$(id).showModal();for(const el of $(id).querySelectorAll('select'))syncChoice(el);}
+  const dialogStack=[];
+  function openDialog(id){closeMenus();if(!$(id).open){$(id).showModal();dialogStack.push($(id));}for(const el of $(id).querySelectorAll('select'))syncChoice(el);}
+  window.vaultHandleBack=()=>{if(window.vaultExitMediaFullscreen?.())return true;const d=dialogStack.findLast(el=>el.open);if(!d)return false;if(d.dataset.busy!=='1')d.close();return true;};
   function closeDialog(id){if($(id).open)$(id).close();}
   // Modal choices retain the real form values and change events without an OS popup.
   const choiceButtons=new Map();let currentChoice=null,confirmPending=null;
@@ -124,6 +126,7 @@
   $('confirmDialog').addEventListener('close',()=>{const resolve=confirmPending;confirmPending=null;resolve?.($('confirmDialog').returnValue==='accept');$('confirmText').textContent='';});
   function validationNote(target,text){
     const parent=target.closest('form')||target.closest('dialog')||target.parentElement;let note=parent.querySelector('.validation-note');
+    if(!note&&!text)return;
     if(!note){note=document.createElement('p');note.className='validation-note error';note.setAttribute('role','alert');parent.append(note);}
     note.textContent=text;note.classList.toggle('hidden',!text);
   }
@@ -132,6 +135,7 @@
   function lockDialog(id,locked){$(id).dataset.busy=locked?'1':'';}
   for(const d of document.querySelectorAll('dialog')){
     d.addEventListener('cancel',e=>{if(d.dataset.busy==='1')e.preventDefault();});
+    d.addEventListener('close',()=>{for(let i=dialogStack.length-1;i>=0;i--)if(dialogStack[i]===d&&!d.open)dialogStack.splice(i,1);});
   }
   document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if($(b.dataset.close).dataset.busy!=='1')closeDialog(b.dataset.close);});
   function resetSession(){
@@ -339,29 +343,32 @@
   $('toggleUpload').onclick=openUpload;$('emptyUpload').onclick=openUpload;$('files').onchange=()=>setFiles($('files').files);
   function nativeRequest(channel,data,timeout=15000){return new Promise((resolve,reject)=>{if(!channel){reject(Error('แอปรุ่นนี้ไม่รองรับคำสั่ง'));return;}let timer;const done=()=>{clearTimeout(timer);channel.onmessage=null;};timer=setTimeout(()=>{done();reject(Error('ระบบ Android ไม่ตอบสนอง กรุณาลองใหม่'));},timeout);channel.onmessage=e=>{done();try{const r=JSON.parse(e.data);r.ok?resolve(r):reject(Error(r.error||'ดำเนินการไม่สำเร็จ'));}catch(err){reject(err);}};try{channel.postMessage(JSON.stringify(data));}catch(e){done();reject(e);}});}
   hidden('backgroundUpload',!window.VaultUpload);hidden('backgroundHint',!window.VaultUpload);hidden('uploadQueue',!window.VaultUpload);hidden('uploadQueueMenu',!window.VaultUpload);
-  let queueBusy=false,queueTimer=null;
-  async function refreshQueue(command={queueOp:'status'}){
-    if(queueBusy||!$('uploadQueueDialog').open)return;
-    const epoch=state.epoch;queueBusy=true;
+  let queuePending=0,queueTail=Promise.resolve(),queueTimer=null;
+  function refreshQueue(command={queueOp:'status'}){
+    if(!$('uploadQueueDialog').open||(command.queueOp==='status'&&queuePending))return Promise.resolve();
+    const epoch=state.epoch;queuePending++;
+    const task=queueTail.then(async()=>{
+    if(epoch!==state.epoch||!$('uploadQueueDialog').open)return;
     try{
       const result=await nativeRequest(window.VaultUpload,command,5000);
       if(epoch!==state.epoch||!$('uploadQueueDialog').open)return;
       if(!Array.isArray(result.jobs))throw Error('กรุณาอัปเดต Android เป็น alpha.15 เพื่อใช้คิวในแอป');
       message('queueError');$('queueNetwork').textContent=(result.wifi?'Wi-Fi':'เน็ตมือถือ')+' · '+(result.rate?'สูงสุด '+result.rate+' KB/s':'ไม่จำกัดความเร็ว');
-      const rows=$('queueRows');const focused=document.activeElement?.dataset.queueKey;
-      // Do not replace the control a keyboard user is operating during polling.
-      if(command.queueOp==='status'&&focused&&rows.contains(document.activeElement))return;
+      const rows=$('queueRows'),active=document.activeElement;const focused=rows.contains(active)?[active.dataset.queueKey,active.dataset.queueAction]:null;
       rows.replaceChildren();if(!result.jobs.length){const p=document.createElement('p');p.className='muted';p.textContent='ไม่มีงานอัปโหลด';rows.append(p);}
       for(const job of result.jobs){
         const row=document.createElement('article');row.className='queue-card';
         const title=document.createElement('strong');title.textContent=job.name;const status=document.createElement('p');status.className='muted';status.textContent=job.status+' · '+job.percent+'%'+(job.speed?' · '+job.speed+' KB/s':'');
         const progress=document.createElement('progress');progress.max=100;progress.value=job.percent;row.append(title,status,progress);
         if(job.editable){const actions=document.createElement('div');actions.className='queue-actions';
-          const pause=document.createElement('button');pause.type='button';pause.textContent=job.paused?'ทำต่อ':'พัก';pause.dataset.queueKey=job.key;pause.onclick=()=>refreshQueue({queueOp:job.paused?'resume':'pause',key:job.key});
-          const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.textContent='ลบจากคิว';remove.dataset.queueKey=job.key;remove.onclick=async()=>{if(await askConfirm('ยกเลิกอัปโหลดไฟล์นี้เท่านั้น?','ยกเลิกไฟล์',true)&&epoch===state.epoch)await refreshQueue({queueOp:'remove',key:job.key});};actions.append(pause,remove);row.append(actions);}
+          const pause=document.createElement('button');pause.type='button';pause.textContent=job.paused?'ทำต่อ':'พัก';pause.dataset.queueKey=job.key;pause.dataset.queueAction='pause';pause.onclick=()=>refreshQueue({queueOp:job.paused?'resume':'pause',key:job.key});
+          const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.textContent='ลบจากคิว';remove.dataset.queueKey=job.key;remove.dataset.queueAction='remove';remove.onclick=async()=>{if(await askConfirm('ยกเลิกอัปโหลดไฟล์นี้เท่านั้น?','ยกเลิกไฟล์',true)&&epoch===state.epoch)await refreshQueue({queueOp:'remove',key:job.key});};actions.append(pause,remove);row.append(actions);}
         rows.append(row);
       }
-    }catch(e){if(epoch===state.epoch&&$('uploadQueueDialog').open)message('queueError',e.message);}finally{queueBusy=false;}
+      if(focused)Array.from(rows.querySelectorAll('button')).find(b=>b.dataset.queueKey===focused[0]&&b.dataset.queueAction===focused[1])?.focus({preventScroll:true});
+    }catch(e){if(epoch===state.epoch&&$('uploadQueueDialog').open)message('queueError',e.message);}
+    });
+    queueTail=task.catch(()=>{});return task.finally(()=>queuePending--);
   }
   function showQueue(){if(state.uploading){toast('กำลังเตรียมไฟล์');return;}openDialog('uploadQueueDialog');$('queueRows').replaceChildren();message('queueError');void refreshQueue();clearInterval(queueTimer);queueTimer=setInterval(()=>refreshQueue(),2000);}
   $('uploadQueue').onclick=showQueue;$('uploadQueueMenu').onclick=showQueue;$('queueRefresh').onclick=()=>refreshQueue();

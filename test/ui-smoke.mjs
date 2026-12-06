@@ -24,6 +24,8 @@ const publicDir = join(root, 'public');
 const artifacts = process.env.UI_SMOKE_ARTIFACTS || await mkdtemp(join(tmpdir(), 'image-vault-ui-'));
 await mkdir(artifacts, { recursive: true });
 const png = await readFile(join(publicDir, 'icon-192.png'));
+// Six-second synthetic blue VP8 frame sequence, generated with FFmpeg; no external media.
+const webm=Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAOrEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggOV7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAt3AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI+Zh++ZtzuGmcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QT3kNV4JCwgWC6gUCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WI+Zh++ZtzuGlnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA2LjAwMDAwMDAwMAAfQ7Z1QbPngQCjxoEAAIDwAwCdASpgAEAAAEcIhYWIhYSIAgICdaoD+AIGwSzT6hw4cOHDhw4ZAP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjloEBTQDRAQABEBAAGAAYWC/0AAiFKACjloECmwDRAQABEBAAGAAYWC/0AAiFKACjloED6ADRAQABEBAAGAAYWC/0AAiFKACjloEFNQDRAQABEBAAGAAYWC/0AAiFKACjloEGgwDRAQABEBAAGAAYWC/0AAiFKACjloEH0ADRAQABEBAAGAAYWC/0AAiFKACjloEJHQDRAQABEBAUYABhYL/QACIUoACjloEKawDRAQABEBAAGAAYWC/0AAiFKACjloELuADRAQABEBAAGAAYWC/0AAiFKACjloENBQDRAQABEBAAGAAYWC/0AAiFKACjloEOUwDRAQABEBAAGAAYWC/0AAiFKACjloEPoADRAQABEBAAGAAYWC/0AAiFKACjloEQ7QDRAQABEBAAGAAYWC/0AAiFKACjloESOwDRAQABEBAAGAAYWC/0AAiFKACjloETiADRAQABEBAAGAAYWC/0AAiFKAAfQ7Z1tOeCFNWjloEAAADRAQABEBAAGAAYWC/0AAiFKACjloEBTgDRAQABEBAAGAAYWC/0AAiFKAAcU7trkbuPs4EAt4r3gQHxggGj8IED','base64');
 const password = 'fixture-password-only';
 const items = Array.from({ length: 75 }, (_, n) => {
   const i = 75 - n;
@@ -43,8 +45,8 @@ const server = createServer(async (request, response) => {
       const body = raw ? JSON.parse(raw) : {};
       if (url.pathname === '/api/login') return json(body.password === password ? 200 : 401, { ok: body.password === password });
       if (url.pathname === '/api/logout') return json(200, { ok: true });
-      if (url.pathname === '/api/capabilities') return scenario === 'current' ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
-      if (url.pathname === '/api/images') { const start = Number(url.searchParams.get('cursor') || 0); return json(200, { items: items.slice(start, start + 40), cursor: start + 40 < items.length ? String(start + 40) : null }); }
+      if (url.pathname === '/api/capabilities') return ['current','video'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
+      if (url.pathname === '/api/images') { const start = Number(url.searchParams.get('cursor') || 0); return json(200, { items: (scenario==='video'?items.map((item,i)=>i===0?{...item,name:'test-video.webm',mime:'video/webm',sizeBytes:webm.length}:item):items).slice(start,start + 40), cursor: start + 40 < items.length ? String(start + 40) : null }); }
       if (url.pathname === '/api/albums') return json(200, { items: [], cursor: null });
       if (url.pathname === '/api/storage') return json(200, { usedBytes: png.length * items.length, limitBytes: 9990000000, remainingBytes: 9990000000 - png.length * items.length, reserveBytes: 0, maxUploadBytes: 9990000000 - png.length * items.length });
       if (url.pathname === '/api/download-tickets') {
@@ -54,6 +56,7 @@ const server = createServer(async (request, response) => {
       }
       if (url.pathname === '/api/upload-tickets') return json(200, { tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2 })) });
       if (/^\/api\/images\/[a-f0-9-]+\/file$/.test(url.pathname)) {
+        if(scenario==='video'&&url.pathname.includes(items[0].id)){response.writeHead(200,{'content-type':'video/webm','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;}
         const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '');
         if (range) {
           const start = Number(range[1]), end = Number(range[2]);
@@ -85,7 +88,8 @@ async function fixture(width = 393, scenario = 'current') {
     const state = window.__nativeFixture = { started: 0, running: false, paused: false, jobs: [], uploadCalls: 0 };
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = bridge(() => ({ ok: true, wifi: true, limiter: true, uploading: false, uploadRate: 0 }));
-    window.VaultUpload = bridge(request => { if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
+    state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
+    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
       if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
       if (request.op === 'pause') { state.paused = request.paused; return { ok: true }; }
@@ -234,6 +238,57 @@ try {
       await page.locator('#mobilePresetChoice').click();await page.locator('#choiceDialog[open]').waitFor();
       await page.locator('#choiceOptions button').filter({hasText:'สมดุล'}).click();
       assert.equal(await page.locator('#mobileDown').inputValue(),'50');assert.equal(await page.locator('#mobileUp').inputValue(),'25');assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('video-cover-playback-and-fullscreen',async()=>{
+    const {context,page,errors}=await fixture(393,'video');
+    try{
+      await page.locator('[data-gallery-type="video"]').click();
+      assert.equal(await page.locator('#grid .photo.video').count(),1);
+      assert.equal(await page.locator('.video-tile svg').count(),0);
+      await page.locator('#grid .photo.video').click();
+      await page.waitForFunction(()=>document.getElementById('viewerVideo').duration>0);
+      await page.locator('#videoPlay').click();
+      await page.waitForFunction(()=>!document.getElementById('viewerVideo').paused);
+      await page.locator('#videoFullscreen').click();
+      await page.waitForFunction(()=>document.getElementById('viewer').classList.contains('media-fullscreen'));
+      assert.equal(await page.locator('.viewer-top').isVisible(),false);
+      assert.equal(await page.locator('.viewer-footer').isVisible(),false);
+      await page.screenshot({path:join(artifacts,'fullscreen-video.png')});
+      await page.waitForFunction(()=>document.getElementById('videoStage').classList.contains('controls-hidden'),null,{timeout:5000});
+      await page.evaluate(()=>window.vaultExitMediaFullscreen());
+      await page.waitForFunction(()=>!document.getElementById('viewer').classList.contains('media-fullscreen'));
+      assert.equal(await page.locator('.viewer-top').isVisible(),true);
+      await page.locator('#closeViewer').click();
+      await page.waitForFunction(()=>!document.getElementById('viewerVideo').hasAttribute('src'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('app-owned-queue-pause-resume-confirm-remove',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.locator('#toggleUpload').click();
+      await page.locator('#uploadQueue').click();
+      await page.locator('#queueRows button').filter({hasText:'พัก'}).click();
+      await page.locator('#queueRows button').filter({hasText:'ทำต่อ'}).click();
+      await page.locator('#queueRows button').filter({hasText:'ลบจากคิว'}).click();
+      await page.locator('#confirmDialog[open]').waitFor();
+      await page.locator('#confirmDialog [data-close="confirmDialog"]').click();
+      await page.waitForFunction(()=>!document.getElementById('confirmDialog').open);
+      await page.locator('#queueRows button').filter({hasText:'ลบจากคิว'}).click();
+      await page.locator('#confirmAccept').click();
+      await page.waitForFunction(()=>document.getElementById('queueRows').textContent.includes('ไม่มีงานอัปโหลด'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('full-offline-check-only',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      const item=items[0];await page.evaluate(async item=>{const response=await fetch('/api/images/'+item.id+'/file');await window.VaultOffline.save(item,await response.blob());},item);
+      await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      await page.locator('#showOfflineFiles').click();
+      await page.waitForFunction(()=>document.querySelector('.offline-badge[data-ready=true]'));
+      assert.equal(await page.locator('.offline-badge:visible').count(),1);assert.equal(await page.locator('.offline-badge:visible').innerText(),'✓');assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
   await check('native-upload-error-is-shown', async () => {
