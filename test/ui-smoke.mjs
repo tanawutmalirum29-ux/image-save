@@ -211,6 +211,31 @@ try {
     } finally { await context.close(); }
   });
 
+  for(const width of [320,360,393,1280]) await check('compact-gallery-'+width,async()=>{
+    const {context,page,errors}=await fixture(width);
+    try{
+      assert.equal(await page.locator('#quickOfflineSettings').count(),0);
+      assert.equal(await page.locator('#openProjects').count(),1);
+      assert.equal(await page.locator('.offline-badge:visible').count(),0);
+      const bounds=async()=>page.locator('#openSort,[data-gallery-type]').evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height];}));
+      const initial=await bounds();assert.ok(Math.abs(initial[0][1]-initial[1][1])<5);
+      for(const type of ['image','video','all']){await page.locator('[data-gallery-type="'+type+'"]').click();assert.deepEqual(await bounds(),initial);assert.equal(await page.locator('[data-gallery-type="'+type+'"]').getAttribute('aria-pressed'),'true');}
+      await page.locator('#openSort').click();await page.locator('#sortOptions button').filter({hasText:'ขนาดใหญ่ → เล็ก'}).click();assert.deepEqual(await bounds(),initial);
+      assert.equal(await page.locator('#sortShort').innerText(),'ใหญ่สุด');
+      assert.deepEqual(errors,[]);
+      await page.screenshot({path:join(artifacts,'compact-'+width+'.png')});
+    }finally{await context.close();}
+  });
+  await check('app-owned-settings-select',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      await page.locator('#mobilePresetChoice').click();await page.locator('#choiceDialog[open]').waitFor();
+      await page.locator('#choiceOptions button').filter({hasText:'สมดุล'}).click();
+      assert.equal(await page.locator('#mobileDown').inputValue(),'50');assert.equal(await page.locator('#mobileUp').inputValue(),'25');assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
   await check('native-upload-error-is-shown', async () => {
     const { context, page, errors } = await fixture();
     try {

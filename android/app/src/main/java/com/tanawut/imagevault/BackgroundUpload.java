@@ -19,7 +19,7 @@ public final class BackgroundUpload extends Service {
     private static volatile BackgroundUpload instance;
     private static volatile Job[] jobs=new Job[0];
     static final class Job {
-        final Uri uri;final JSONObject ticket;final String name;final long size;
+        final Uri uri;final JSONObject ticket;final String name;final long size;final String queueKey=java.util.UUID.randomUUID().toString();
         volatile long sent,inFlight;volatile int speed;volatile String status="รออัปโหลด";volatile boolean paused,removed,finished,failed,finalizing,duplicate;
         volatile long retryAt;
         Job(Uri u,JSONObject t)throws JSONException{uri=u;ticket=t;name=t.optString("name","ไฟล์");size=t.getLong("size");}
