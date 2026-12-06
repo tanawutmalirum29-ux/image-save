@@ -29,7 +29,8 @@ public final class MainActivity extends Activity {
     private static final int BG=Color.rgb(17,19,23);
     private WebView web;
     private FrameLayout root;
-    private View cover;
+    private View cover, fullScreenView;
+    private WebChromeClient.CustomViewCallback fullScreenCallback;
     private String origin;
     private String bundledHome;
     private boolean picking=false, reopen=false, mainError=false;
@@ -57,7 +58,7 @@ public final class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=30)root.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
             android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
-            v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
+            if(fullScreenView!=null)v.setPadding(0,0,0,0);else v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
         });
         origin=OriginPolicy.normalize(prefs.getString("origin",""));
         if(origin==null) showSetup();else openVault();
@@ -100,6 +101,8 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url)))hideCover();}
         });
         web.setWebChromeClient(new WebChromeClient(){
+            @Override public void onShowCustomView(View view, CustomViewCallback callback){showFullScreenView(view,callback);}
+            @Override public void onHideCustomView(){hideFullScreenView();}
             @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams params){
                 if(!allowed(Uri.parse(view.getUrl())))return false;
                 if(picker!=null)picker.onReceiveValue(null);
@@ -171,6 +174,7 @@ public final class MainActivity extends Activity {
                     String raw=message.getData();if(raw==null||raw.length()>100000)throw new IllegalArgumentException("ข้อมูลไม่ถูกต้อง");
                     JSONObject msg=new JSONObject(raw);
                     if(msg.optBoolean("cancel")){BackgroundUpload.cancelAll();reply.postMessage("{\"ok\":true}");return;}
+                    if(msg.has("queueOp")){reply.postMessage(uploadQueueMessage(msg));return;}
                     if(msg.optBoolean("queue")){showUploadQueue();reply.postMessage("{\"ok\":true}");return;}
                     org.json.JSONArray tickets=msg.getJSONArray("tickets");
                     if(uploadSelection==null||tickets.length()!=uploadSelection.length||tickets.length()==0||tickets.length()>30)throw new IllegalArgumentException("กรุณาเลือกไฟล์จากเครื่องใหม่");
@@ -210,6 +214,35 @@ public final class MainActivity extends Activity {
         });
         showCover();
         loadLockedHome();
+    }
+    private void showFullScreenView(View view,WebChromeClient.CustomViewCallback callback){
+        if(!foreground||web==null||!allowed(Uri.parse(web.getUrl()))||fullScreenView!=null){callback.onCustomViewHidden();return;}
+        fullScreenView=view;fullScreenCallback=callback;web.setVisibility(View.INVISIBLE);root.setPadding(0,0,0,0);root.addView(view,new FrameLayout.LayoutParams(-1,-1));
+        if(Build.VERSION.SDK_INT>=30&&getWindow().getInsetsController()!=null){
+            getWindow().getInsetsController().setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
+        }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+    }
+    private void hideFullScreenView(){
+        if(fullScreenView==null)return;
+        View old=fullScreenView;WebChromeClient.CustomViewCallback callback=fullScreenCallback;fullScreenView=null;fullScreenCallback=null;root.removeView(old);
+        if(Build.VERSION.SDK_INT>=30&&getWindow().getInsetsController()!=null)getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
+        else getWindow().getDecorView().setSystemUiVisibility(0);
+        root.requestApplyInsets();if(web!=null)web.setVisibility(View.VISIBLE);if(callback!=null)callback.onCustomViewHidden();
+    }
+    private String uploadQueueMessage(JSONObject message)throws Exception{
+        String op=message.getString("queueOp");
+        if(!"status".equals(op)){
+            if(!"pause".equals(op)&&!"resume".equals(op)&&!"remove".equals(op))throw new IllegalArgumentException("คำสั่งคิวไม่ถูกต้อง");
+            String key=message.getString("key");BackgroundUpload.Job target=null;
+            for(BackgroundUpload.Job job:BackgroundUpload.snapshot())if(job.queueKey.equals(key)){target=job;break;}
+            if(target==null)throw new IllegalArgumentException("ไม่พบไฟล์ในคิว");
+            if("remove".equals(op))BackgroundUpload.remove(target);else BackgroundUpload.pause(target,"pause".equals(op));
+        }
+        org.json.JSONArray jobs=new org.json.JSONArray();
+        for(BackgroundUpload.Job job:BackgroundUpload.snapshot())jobs.put(new JSONObject().put("key",job.queueKey).put("name",job.name).put("status",job.status).put("percent",job.percent()).put("speed",job.speed).put("paused",job.paused).put("editable",!job.terminal()&&!job.finalizing&&!job.removed));
+        boolean wifi=TransferPolicy.wifi(this);
+        return new JSONObject().put("ok",true).put("wifi",wifi).put("rate",TransferPolicy.uploadRate(this,wifi)).put("jobs",jobs).toString();
     }
     private android.app.AlertDialog queueDialog;
     private final android.os.Handler queueHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -272,7 +305,7 @@ public final class MainActivity extends Activity {
             CookieManager.getInstance().flush();target.loadUrl(bundledHome);
         });
     }
-    private void disposeWeb(){uploadSelection=null;generation++;if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}}
+    private void disposeWeb(){hideFullScreenView();uploadSelection=null;generation++;if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}}
 
     private void hideCover(){if(cover!=null){root.removeView(cover);cover=null;}}
     private void showCover(){hideCover();TextView t=text("Image Vault",22);t.setGravity(Gravity.CENTER);t.setBackgroundColor(BG);cover=t;root.addView(t,new FrameLayout.LayoutParams(-1,-1));}
@@ -282,7 +315,7 @@ public final class MainActivity extends Activity {
         retry.setOnClickListener(v->{showCover();loadLockedHome();});
         cover=box;root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
-    @Override protected void onPause(){if(queueDialog!=null)queueDialog.dismiss();foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);disposeWeb();}else web.onPause();}}
+    @Override protected void onPause(){hideFullScreenView();if(queueDialog!=null)queueDialog.dismiss();foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);disposeWeb();}else web.onPause();}}
     @Override protected void onResume(){super.onResume();foreground=true;if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;
@@ -291,6 +324,6 @@ public final class MainActivity extends Activity {
         if(picker!=null){Uri[] uris=null;if(result==RESULT_OK&&data!=null){if(data.getClipData()!=null){uris=new Uri[data.getClipData().getItemCount()];for(int i=0;i<uris.length;i++)uris[i]=data.getClipData().getItemAt(i).getUri();}else if(data.getData()!=null)uris=new Uri[]{data.getData()};}
             if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())){uris=null;break;}uploadSelection=uris==null?null:uris.clone();picker.onReceiveValue(uris);picker=null;}
     }
-    @Override public void onBackPressed(){if(web!=null){web.evaluateJavascript("if(document.querySelector('dialog[open]')){document.querySelector('dialog[open]').close()}else{window.dispatchEvent(new Event('vault-native-lock'))}",null);}else super.onBackPressed();}
+    @Override public void onBackPressed(){if(fullScreenView!=null){hideFullScreenView();return;}if(web!=null){web.evaluateJavascript("if(window.vaultHandleBack){if(!window.vaultHandleBack())window.dispatchEvent(new Event('vault-native-lock'))}else{const d=document.querySelector('dialog[open]');if(d){if(d.dataset.busy!=='1')d.close()}else window.dispatchEvent(new Event('vault-native-lock'))}",null);}else super.onBackPressed();}
     @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}disposeWeb();foreground=false;invalidateExport();exports.shutdown();super.onDestroy();}
 }

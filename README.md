@@ -157,3 +157,10 @@ Validation includes web/Worker behavior tests, APK asset packaging and namespace
 Debug previews may use a different signing certificate from an earlier APK, because the existing CI debug signing key is not persisted. Do not uninstall an existing app solely to resolve an update conflict without preserving its offline data. A production update chain requires the original private signing key.
 
 The alpha.14 build also provides `ImageVault-alpha14.apk`, an independent preview with application ID `com.tanawut.imagevault.alpha14` and launcher label **Image Vault 14**. This can be installed alongside an earlier differently signed debug APK without uninstalling it. Enter the same vault URL and sign in again. Cloud files remain available through that server; old offline copies remain in the old app's sandbox and are not automatically migrated. The existing `.debug` artifact is still produced for certificate-compatible development updates. No private signing key is committed or published.
+
+### Android alpha.15 — compact gallery and video interface
+
+- Compact fixed-size sort and type controls, direct project library navigation, and a single settings button.
+- Full-file offline check mark only, clean video covers, app-owned selections and confirmations, and an app-styled native upload queue.
+- HTML5 decoding with app controls and immersive Android fullscreen; secure locking and encrypted offline storage are preserved.
+- CI builds a separately installable Image Vault 15 preview; it does not migrate the private storage of earlier previews. Keep previous installations and offline copies until verified. Production updates still require the original release signing key.
