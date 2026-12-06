@@ -1,5 +1,5 @@
-const CACHE='vault-shell-v5-security';
-const SHELL=['/','/app.js','/offline.js','/style.css','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
+const CACHE='vault-shell-v15-compact-gallery';
+const SHELL=['/','/app.js','/gallery-cache.js','/transfer.js','/offline.js','/style.css','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const c=await caches.open(CACHE);
   await c.addAll(SHELL.map(path=>new Request(new URL(path,self.location.origin),{cache:'reload',credentials:'same-origin'})));

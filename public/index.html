@@ -9,6 +9,8 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="stylesheet" href="/style.css">
 <script src="/offline.js" defer></script>
+<script src="/gallery-cache.js" defer></script>
+<script src="/transfer.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -24,6 +26,7 @@
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
 <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
 <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M9 3h6l.5 2.5 1.5 1 2.5-.5 3 5-2 1.5v2l2 1.5-3 5-2.5-.5-1.5 1L15 24H9l-.5-2.5-1.5-1-2.5.5-3-5 2-1.5v-2L1.5 11l3-5 2.5.5 1.5-1z" transform="translate(2 0) scale(.83 .83)"/><circle cx="12" cy="11.2" r="3"/></symbol>
 <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></symbol>
 </svg>
 <section id="loginView" class="login">
@@ -40,31 +43,97 @@
 <div id="appView" class="hidden">
 <header class="top"><div class="top-inner">
 <div class="brand"><span class="brandmark small"><svg><use href="#i-vault"/></svg></span><span>Image Vault<small>PRIVATE LIBRARY</small></span></div>
-<div class="top-actions"><button id="toggleUpload" class="primary"><svg><use href="#i-plus"/></svg><span>อัปโหลด</span></button>
-<details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="installApp" class="hidden">ติดตั้งแอป</button><button id="syncLocal">เก็บรายการที่โหลดไว้ดูออฟไลน์</button><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ล็อกแอป</button></div></details></div>
+<div class="top-actions"><button id="offlineSettings" type="button" class="settings-trigger" aria-haspopup="dialog" aria-controls="offlineSettingsDialog"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>ตั้งค่า</span></button><button id="toggleUpload" class="primary"><svg><use href="#i-plus"/></svg><span>อัปโหลด</span></button>
+<details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="installApp" class="hidden">ติดตั้งแอป</button><button id="uploadQueueMenu" type="button" class="hidden">คิวอัปโหลด</button><button id="syncLocal">เก็บรายการที่โหลดไว้ดูออฟไลน์</button><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ล็อกแอป</button></div></details></div>
 </div></header>
 <main class="wrap">
+<nav class="library-nav" aria-label="คลังหลัก"><span class="library-current" aria-current="page"><svg aria-hidden="true"><use href="#i-vault"/></svg> คลังภาพและวิดีโอ</span><button id="openProjects" type="button"><svg aria-hidden="true"><use href="#i-folder"/></svg> โปรเจกต์</button></nav>
+<div class="offline-overview"><div><strong>ออฟไลน์ในเครื่อง</strong><span id="offlineSummary" class="muted" aria-live="polite">ยังไม่ได้บันทึก</span></div><div class="offline-overview-actions"><button id="nativeDownloadPause" type="button" class="hidden">พักคิว</button></div></div>
+<div id="serverUpdateNotice" class="server-update-notice hidden" role="status"><div><strong>ตรวจสอบเวอร์ชันเซิร์ฟเวอร์</strong><p id="serverUpdateText">บางฟังก์ชันต้องอัปเดตเซิร์ฟเวอร์ก่อนใช้งาน</p></div><button id="serverUpdateDetails" type="button" aria-haspopup="dialog" aria-controls="offlineSettingsDialog">ดูรายละเอียด</button></div>
+
 <div class="heading"><div><div class="eyebrow">YOUR COLLECTION</div><h1 id="collectionTitle">ภาพทั้งหมด</h1><div class="stats"><span id="count">0</span> ภาพที่โหลดแล้ว <span aria-hidden="true">·</span> <span id="bytes">0 B</span></div></div>
 <details class="menu hidden" id="albumMenu"><summary class="icon-button" aria-label="จัดการอัลบั้ม"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="renameAlbum">เปลี่ยนชื่ออัลบั้ม</button><button id="deleteAlbum" class="danger">ลบอัลบั้ม</button></div></details></div>
-<div id="offlineBanner" class="offline-banner hidden"><span id="offlineText"></span><button id="reconnect" class="hidden">เชื่อมต่อ</button></div><div id="storageBox" class="storage-box"><div class="storage-line"><span>พื้นที่คลัง</span><span id="storageLabel">กำลังตรวจสอบ…</span></div><progress id="storageProgress" max="9990000000" value="0"></progress><div id="storageNote" class="muted">กันพื้นที่ไว้ 10 MB</div></div>
-<div class="filterbar"><nav class="albums" id="albums" aria-label="อัลบั้ม"></nav><button id="quickAlbum" class="icon-button subtle" aria-label="สร้างอัลบั้ม" title="สร้างอัลบั้ม"><svg><use href="#i-plus"/></svg></button><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="ค้นหาภาพ" aria-label="ค้นหาภาพที่โหลดแล้ว"></label></div>
+<div id="offlineBanner" class="offline-banner hidden"><span id="offlineText"></span><button id="reconnect" class="hidden">เชื่อมต่อ</button></div><div id="storageBox" class="storage-box"><div class="storage-line"><span>พื้นที่คลัง</span><span id="storageLabel">กำลังตรวจสอบ…</span></div><progress id="storageProgress" max="1" value="0"></progress><div id="storageNote" class="muted">กำลังตรวจสอบพื้นที่จากเซิร์ฟเวอร์</div></div>
+<div class="filterbar"><nav class="albums" id="albums" aria-label="อัลบั้ม"></nav><button id="quickAlbum" class="icon-button subtle" aria-label="สร้างอัลบั้ม" title="สร้างอัลบั้ม"><svg><use href="#i-plus"/></svg></button><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="ค้นหาภาพ" aria-label="ค้นหาภาพทั้งอัลบั้ม"></label></div>
+<div class="gallery-controls"><div class="gallery-primary"><button type="button" id="openSort" class="sort-trigger" aria-label="จัดลำดับไฟล์" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h11M4 17h6"/></svg><span id="sortShort">ใหม่สุด</span></button><select class="hidden" id="gallerySort" aria-label="เรียงลำดับไฟล์"><option value="newest">วันที่ใหม่ → เก่า</option><option value="oldest">วันที่เก่า → ใหม่</option><option value="name-asc">ชื่อ A → Z / ก → ฮ</option><option value="name-desc">ชื่อ Z → A / ฮ → ก</option><option value="size-desc">ขนาดใหญ่ → เล็ก</option><option value="size-asc">ขนาดเล็ก → ใหญ่</option><option value="type">ประเภทไฟล์</option><option value="archived">วันที่อัปโหลดล่าสุด</option></select><select id="galleryType" class="hidden" aria-label="ประเภทไฟล์"><option value="all">ทั้งหมด</option><option value="image">ภาพ</option><option value="video">วิดีโอ</option></select><div class="gallery-types" role="group" aria-label="ประเภทไฟล์"><button type="button" data-gallery-type="all" aria-pressed="true">ทั้งหมด</button><button type="button" data-gallery-type="image" aria-pressed="false">ภาพ</button><button type="button" data-gallery-type="video" aria-pressed="false">วิดีโอ</button></div></div><div class="gallery-secondary"><label class="offline-filter"><input id="onlyReady" type="checkbox"> พร้อมออฟไลน์</label><span id="galleryTotal" class="muted"></span></div></div>
 <div id="status" class="status" role="status">กำลังโหลดคลังภาพ…</div>
 <section id="grid" class="grid" aria-label="ภาพในคลัง"></section>
 <div id="empty" class="empty hidden"><span class="empty-icon"><svg><use href="#i-vault"/></svg></span><h2 id="emptyTitle">ยังไม่มีภาพ</h2><p id="emptyText">เริ่มจัดเก็บภาพในคลังของคุณ</p><button id="emptyUpload" class="primary">อัปโหลดไฟล์</button></div>
 <div class="more-row"><button id="more" class="hidden">โหลดเพิ่มเติม</button></div>
 </main></div>
+<dialog id="sortDialog" class="sheet" aria-labelledby="sortTitle"><div class="dialog-head"><h2 id="sortTitle">จัดลำดับไฟล์</h2><button type="button" class="icon-button" data-close="sortDialog" aria-label="ปิด">✕</button></div><div id="sortOptions" class="sort-options"></div></dialog>
+<dialog id="offlineSettingsDialog" class="sheet offline-settings" aria-labelledby="offlineSettingsTitle">
+<div class="settings-header">
+  <div class="dialog-head"><div><div class="eyebrow">IMAGE VAULT</div><h2 id="offlineSettingsTitle">ตั้งค่า</h2><p id="appVersionStatus" class="muted">การดาวน์โหลดและพื้นที่ในเครื่อง</p></div><button type="button" class="icon-button" data-close="offlineSettingsDialog" aria-label="ปิดการตั้งค่า"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <p id="offlineSettingsStatus" class="upload-status hidden" role="status"></p>
+</div>
+<div class="settings-body">
+  <p id="serverCompatibilityStatus" class="compatibility-status hidden" role="status"></p>
+  <section class="setting-group" aria-labelledby="downloadSettingsTitle">
+    <h3 id="downloadSettingsTitle"><svg aria-hidden="true"><use href="#i-download"/></svg> การดาวน์โหลดออฟไลน์</h3>
+    <p class="muted">สำเนาในแอปเข้ารหัสด้วยรหัสผ่านคลัง</p>
+    <label class="setting-row"><span><strong>เก็บภาพปกอัตโนมัติ</strong><small>เก็บปกที่เปิดดูแล้วไว้ในเครื่อง เพื่อแสดงครั้งต่อไปได้เร็วขึ้น</small></span><input id="prefCover" type="checkbox" role="switch"></label>
+    <label class="setting-row"><span><strong>เก็บรูปและวิดีโอเต็มอัตโนมัติ</strong><small>ดาวน์โหลดจากคลังตามเครือข่ายและพื้นที่ที่เลือกไว้</small></span><input id="prefAuto" type="checkbox" role="switch"></label>
+    <label class="setting-row"><span><strong>ดาวน์โหลดต่อเมื่อออกจากแอป</strong><small id="backgroundDownloadHint">Android ทำคิวต่อขณะล็อกหน้าจอ โดยคลังยังล็อกอยู่ ทั้งนี้ขึ้นกับข้อจำกัดของระบบ</small></span><input id="prefBackground" type="checkbox" role="switch"></label>
+    <p id="nativeDownloadStatus" class="muted" role="status"></p>
+  </section>
+  <section class="setting-group" aria-labelledby="networkSettingsTitle">
+    <h3 id="networkSettingsTitle">เครือข่ายที่อนุญาต</h3>
+    <fieldset class="network-options"><legend>ใช้สำหรับดาวน์โหลดออฟไลน์</legend><label><input type="radio" name="offlineNetwork" value="wifi"> เฉพาะ Wi-Fi</label><label><input type="radio" name="offlineNetwork" value="all"> Wi-Fi และเน็ตมือถือ</label></fieldset>
+    <p id="networkStatus" class="muted"></p>
+  </section>
+  <section class="setting-group transfer-settings" aria-labelledby="rateSettingsTitle">
+    <h3 id="rateSettingsTitle">ความเร็วดาวน์โหลดและอัปโหลด</h3>
+    <p class="muted">จำกัดดาวน์โหลดออฟไลน์และอัปโหลดเบื้องหลัง Android · หน่วย KB/s · ใส่ 0 เพื่อใช้เต็มความเร็ว</p>
+    <fieldset class="rate-profile"><legend>เน็ตมือถือ / ไม่ทราบเครือข่าย</legend><label for="mobilePreset">โหมดความเร็ว</label><select id="mobilePreset" class="rate-preset"><option value="10,5">ประหยัดมาก · 10 / 5</option><option value="30,15">ใช้งานแอปอื่นไปด้วย · 30 / 15</option><option value="50,25">สมดุล · 50 / 25</option><option value="100,50">ความเร็วสูง · 100 / 50</option><option value="0,0">เต็มความเร็ว</option><option value="custom">กำหนดเอง</option></select><div class="rate-grid"><label for="mobileDown">ดาวน์โหลด ↓<span class="rate-input"><input type="number" inputmode="numeric" id="mobileDown" min="0" max="100000" step="1" required><small>KB/s</small></span></label><label for="mobileUp">อัปโหลด ↑<span class="rate-input"><input type="number" inputmode="numeric" id="mobileUp" min="0" max="100000" step="1" required><small>KB/s</small></span></label></div></fieldset>
+    <fieldset class="rate-profile"><legend>Wi-Fi</legend><label for="wifiPreset">โหมดความเร็ว</label><select id="wifiPreset" class="rate-preset"><option value="10,5">ประหยัดมาก · 10 / 5</option><option value="30,15">ใช้งานแอปอื่นไปด้วย · 30 / 15</option><option value="50,25">สมดุล · 50 / 25</option><option value="100,50">ความเร็วสูง · 100 / 50</option><option value="0,0">เต็มความเร็ว</option><option value="custom">กำหนดเอง</option></select><div class="rate-grid"><label for="wifiDown">ดาวน์โหลด ↓<span class="rate-input"><input type="number" inputmode="numeric" id="wifiDown" min="0" max="100000" step="1" required><small>KB/s</small></span></label><label for="wifiUp">อัปโหลด ↑<span class="rate-input"><input type="number" inputmode="numeric" id="wifiUp" min="0" max="100000" step="1" required><small>KB/s</small></span></label></div></fieldset>
+    <label class="setting-row"><span><strong>ดาวน์โหลดพร้อมอัปโหลด</strong><small>เมื่อปิด จะพักดาวน์โหลดระหว่างที่ Android อัปโหลด เพื่อให้แอปอื่นยังใช้เน็ตได้</small></span><input id="prefParallel" type="checkbox" role="switch"></label>
+    <p id="rateStatus" class="muted" role="status"></p>
+    <p class="muted">Android จำกัดเวลางานเบื้องหลัง หากระบบหยุดคิว ให้เปิดแอปและปลดล็อกเพื่อทำต่อ การเปิดดูภาพ วิดีโอ และอัปโหลดปกติไม่อยู่ในค่าจำกัดความเร็วนี้</p>
+  </section>
+  <section class="setting-group" aria-labelledby="originalSettingsTitle">
+    <h3 id="originalSettingsTitle">ไฟล์ที่อัปโหลดจากเครื่อง</h3>
+    <label class="setting-row"><span><strong>เก็บสำเนาไฟล์ที่อัปโหลด</strong><small>ใช้ไฟล์ที่เลือกโดยตรงเพื่อเก็บออฟไลน์ ไม่ต้องดาวน์โหลดซ้ำ</small></span><input id="prefKeepUpload" type="checkbox" role="switch"></label>
+    <p class="muted">เก็บต้นฉบับไว้จนกว่าอัปโหลดสำเร็จและไฟล์แสดงสถานะพร้อมออฟไลน์</p>
+  </section>
+  <section class="setting-group offline-meter" aria-labelledby="storageSettingsTitle">
+    <h3 id="storageSettingsTitle">พื้นที่ในเครื่อง</h3>
+    <div class="storage-line"><strong>ไฟล์เต็มและส่วนที่กำลังดาวน์โหลด</strong><span id="localUsage">—</span></div><progress id="localProgress" value="0" max="1"></progress>
+    <label for="prefLimit">พื้นที่ไฟล์เต็มสูงสุด</label><select id="prefLimit"><option value="1000000000">1 GB</option><option value="5000000000">5 GB</option><option value="10000000000">10 GB</option></select>
+    <p class="muted">ไฟล์ละไม่เกิน 1 GiB · พื้นที่จริงขึ้นกับเครื่อง</p><p id="coverUsage" class="muted"></p><p id="partialUsage" class="muted"></p>
+    <button id="showOfflineFiles" type="button">ดูไฟล์ที่พร้อมออฟไลน์</button>
+    <p id="persistStatus" class="muted"></p><button id="persistLocal" type="button">ขอสิทธิ์เก็บข้อมูลถาวร</button>
+  </section>
+  <section class="setting-group cleanup-settings" aria-labelledby="cleanupSettingsTitle">
+    <h3 id="cleanupSettingsTitle">จัดการสำเนาในเครื่อง</h3><button id="clearPartials" type="button">ลบส่วนดาวน์โหลดที่ยังไม่เสร็จ</button><button id="clearCovers" type="button" class="danger">ลบเฉพาะภาพปกในเครื่อง</button>
+    <p class="muted">สองปุ่มนี้ไม่ลบไฟล์เต็มหรือไฟล์บนคลาวด์ การล้างข้อมูลแอปอาจลบสำเนาออฟไลน์ทั้งหมด</p>
+  </section>
+</div>
+<footer class="dialog-actions settings-footer"><button type="button" data-close="offlineSettingsDialog">ยกเลิก</button><button id="saveOfflineSettings" type="button" class="primary">บันทึกการตั้งค่า</button></footer>
+</dialog>
+<dialog id="projectsDialog" class="sheet project-sheet" aria-labelledby="projectsTitle">
+<div class="dialog-head"><h2 id="projectsTitle">คลังไฟล์โปรเจกต์</h2><button type="button" class="icon-button" data-close="projectsDialog" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
+<p class="muted">เวอร์ชันล่าสุดเก็บเสมอ · ประวัติรวมไม่เกิน 100 MB ต่อโปรเจกต์</p>
+<form id="projectCreate"><label for="projectName">สร้างโปรเจกต์</label><div class="project-row"><input id="projectName" maxlength="100" placeholder="ชื่อโปรเจกต์" required><button class="primary">สร้าง</button></div></form>
+<div id="projectStatus" class="upload-status hidden" role="status"></div><div id="projectList" class="project-list"></div>
+<section id="projectDetail" class="hidden"><div class="project-row"><h3 id="projectDetailName"></h3><button id="projectBack" type="button">ย้อนกลับ</button></div>
+<p id="projectUsage" class="muted"></p><progress id="projectUsageBar" max="100000000" value="0"></progress>
+<form id="projectUpload"><label for="projectFile">อัปโหลดเวอร์ชันใหม่ (ทุกประเภทไฟล์)</label><input id="projectFile" type="file" required><p class="muted">ไฟล์เก่าที่เกินโควตาจะถูกลบหลังบันทึกไฟล์ใหม่สำเร็จ</p><button class="primary" type="submit">อัปโหลดเวอร์ชันใหม่</button></form>
+<progress id="projectProgress" value="0" max="1" class="hidden"></progress><div id="projectVersions" class="project-list"></div>
+<form id="projectDelete" class="project-delete"><label for="projectPassword">ยืนยันรหัสผ่านเพื่อลบทั้งโปรเจกต์</label><input id="projectPassword" type="password" autocomplete="current-password" required><button type="submit" class="danger">ลบโปรเจกต์และทุกเวอร์ชัน</button></form></section>
+</dialog>
 <dialog id="actionDialog" class="sheet" aria-labelledby="actionTitle"><form id="actionForm">
 <div class="dialog-head"><h2 id="actionTitle"></h2><button type="button" class="icon-button" data-close="actionDialog" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
-<p id="actionText" class="muted"></p><div id="actionField" class="hidden"><label for="actionInput">ชื่ออัลบั้ม</label><input id="actionInput" maxlength="80" autocomplete="off" placeholder="เช่น ภาพส่วนตัว"></div>
-<div id="actionError" class="error hidden" role="alert"></div><footer class="dialog-actions"><button type="button" data-close="actionDialog">ยกเลิก</button><button id="actionSubmit" class="primary" type="submit">บันทึก</button></footer>
+<p id="actionText" class="muted"></p><div id="actionField" class="hidden"><label id="actionLabel" for="actionInput">ชื่ออัลบั้ม</label><input id="actionInput" maxlength="80" autocomplete="off" placeholder="เช่น ภาพส่วนตัว"></div>
+<div id="actionError" class="error hidden" role="alert"></div><footer class="dialog-actions"><button id="pauseOfflineAction" type="button" class="hidden">พักดาวน์โหลด</button><button type="button" data-close="actionDialog">ยกเลิก</button><button id="actionSubmit" class="primary" type="submit">บันทึก</button></footer>
 </form></dialog>
 <dialog id="uploadPanel" class="sheet" aria-labelledby="uploadTitle"><form id="uploadForm">
 <div class="dialog-head"><div><h2 id="uploadTitle">อัปโหลดไฟล์</h2><p class="muted">เก็บภาพและวิดีโอต้นฉบับในคลังส่วนตัว</p></div><button class="icon-button" id="cancelUpload" type="button" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div>
-<label class="dropzone" for="files" id="dropzone"><svg><use href="#i-upload"/></svg><strong>เลือกภาพหรือวิดีโอ</strong><span>หรือลากไฟล์มาวางที่นี่</span><small>PNG, JPEG, WebP, MP4, WebM, MOV · สูงสุด 50 MB ต่อไฟล์</small><input id="files" type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" multiple></label>
+<label class="dropzone" for="files" id="dropzone"><svg><use href="#i-upload"/></svg><strong>เลือกภาพหรือวิดีโอ</strong><span>หรือลากไฟล์มาวางที่นี่</span><small id="uploadLimitHint">PNG, JPEG, WebP, MP4, WebM, MOV · ขนาดตามพื้นที่ว่างในคลัง</small><input id="files" type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" multiple></label>
 <div id="fileSummary" class="muted file-summary">ยังไม่ได้เลือกภาพ</div>
 <label for="uploadAlbum">บันทึกเข้าอัลบั้ม</label><select id="uploadAlbum"></select>
 <progress id="uploadProgress" value="0" max="1" class="hidden"></progress><div id="uploadStatus" class="upload-status hidden" role="status" aria-live="polite"></div>
-<footer class="dialog-actions"><button id="uploadButton" type="submit" class="primary" disabled>อัปโหลดไฟล์</button></footer>
+<p id="backgroundHint" class="muted hidden">อัปโหลดเบื้องหลังบน Android ใช้เพดานความเร็วที่ตั้งไว้ (แอป alpha.12 ขึ้นไป) เมื่อแจ้งว่าเริ่มงานแล้วจึงปิดหน้าจอได้ เก็บต้นฉบับไว้จนกว่าคิวสำเร็จ</p><p id="uploadRateHint" class="muted">อัปโหลดปกติใช้ความเร็วเต็ม · หากต้องการจำกัด ใช้ปุ่มอัปโหลดเบื้องหลัง</p><button type="button" id="uploadQueue" class="hidden">ดูคิวและความคืบหน้า</button><p id="localUploadHint" class="muted"></p><button type="button" id="backgroundUpload" class="hidden" disabled>อัปโหลดเบื้องหลัง</button><footer class="dialog-actions"><button id="uploadButton" type="submit" class="primary" disabled>อัปโหลดไฟล์</button></footer>
 </form></dialog>
 <dialog id="albumDialog" class="sheet" aria-labelledby="memberTitle"><form id="memberForm">
 <div class="dialog-head"><h2 id="memberTitle">เพิ่มเข้าอัลบั้ม</h2><button type="button" id="memberCancel" class="icon-button" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div><p class="muted">ภาพต้นฉบับจะไม่ถูกทำสำเนา</p>
@@ -72,8 +141,11 @@
 <footer class="dialog-actions"><button type="submit" id="memberSave" class="primary">เพิ่มภาพ</button></footer></form></dialog>
 <dialog id="viewer" class="viewer" aria-labelledby="viewerName"><div class="viewer-shell">
 <header class="viewer-top"><div class="viewer-heading"><h2 id="viewerName"></h2><span id="viewerMeta" class="muted"></span></div><button class="icon-button" id="closeViewer" aria-label="ปิดภาพ"><svg><use href="#i-close"/></svg></button></header>
-<div class="image-stage"><button id="prevImage" class="icon-button nav-prev" aria-label="ภาพก่อนหน้า"><svg><use href="#i-prev"/></svg></button><img id="viewerImage" alt=""><video id="viewerVideo" class="hidden" controls playsinline preload="metadata"></video><button id="nextImage" class="icon-button nav-next" aria-label="ภาพถัดไป"><svg><use href="#i-next"/></svg></button></div>
-<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg><span id="viewerDownloadLabel">ดาวน์โหลด</span></a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="saveLocal">เก็บไว้ดูออฟไลน์</button><button id="removeLocal" class="hidden">ลบสำเนาในเครื่อง</button><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
+<div class="image-stage" id="videoStage"><button id="prevImage" class="icon-button nav-prev" aria-label="ภาพก่อนหน้า"><svg><use href="#i-prev"/></svg></button><img id="viewerImage" alt=""><video id="viewerVideo" class="hidden" playsinline preload="metadata" aria-label="วิดีโอ"></video><div id="videoControls" class="video-controls hidden" role="group" aria-label="ควบคุมวิดีโอ"><input id="videoSeek" aria-label="เลื่อนเวลา" type="range" min="0" max="1000" step="1" value="0" disabled><div class="video-control-row"><button id="videoPlay" type="button" aria-label="เล่น">▶</button><span id="videoTime" class="video-time">0:00 / 0:00</span><button id="videoMute" type="button" aria-label="ปิดเสียง">เสียง</button><button id="videoFullscreen" type="button" aria-label="เต็มจอ" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg><span id="videoFullscreenText">เต็มจอ</span></button></div><div id="videoError" class="video-error hidden" role="status"></div></div><button id="nextImage" class="icon-button nav-next" aria-label="ภาพถัดไป"><svg><use href="#i-next"/></svg></button></div>
+<footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg><span id="viewerDownloadLabel">ดาวน์โหลด</span></a><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="viewerRename">เปลี่ยนชื่อไฟล์</button><button id="saveLocal">เก็บไว้ดูออฟไลน์</button><button id="removeLocal" class="hidden">ลบสำเนาในเครื่อง</button><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
 </div></dialog>
+<dialog id="choiceDialog" class="sheet" aria-labelledby="choiceTitle"><div class="dialog-head"><h2 id="choiceTitle">เลือก</h2><button type="button" class="icon-button" data-close="choiceDialog" aria-label="ปิด">✕</button></div><div id="choiceOptions" class="sort-options"></div></dialog>
+<dialog id="confirmDialog" class="sheet" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">ยืนยัน</h2></div><p id="confirmText" class="confirm-text"></p><div class="dialog-actions"><button type="button" data-close="confirmDialog">ยกเลิก</button><button id="confirmAccept" type="button" class="primary">ยืนยัน</button></div></dialog>
+<dialog id="uploadQueueDialog" class="sheet" aria-labelledby="queueTitle"><div class="dialog-head"><h2 id="queueTitle">คิวอัปโหลด</h2><button type="button" class="icon-button" data-close="uploadQueueDialog" aria-label="ปิด">✕</button></div><p id="queueNetwork" class="muted"></p><p id="queueError" class="error hidden" role="alert"></p><div id="queueRows" class="queue-rows"></div><footer class="dialog-actions"><button type="button" id="queueRefresh">รีเฟรช</button><button type="button" data-close="uploadQueueDialog">ปิด</button></footer></dialog>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"><span id="toastText"></span><button id="toastClose" class="icon-button" aria-label="ปิดข้อความ"><svg><use href="#i-close"/></svg></button></div>
 </body></html>

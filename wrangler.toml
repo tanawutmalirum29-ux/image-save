@@ -3,9 +3,6 @@ main = "src/index.js"
 compatibility_date = "2026-11-29"
 workers_dev = true
 
-[images]
-binding = "IMAGES"
-
 [assets]
 directory = "./public"
 binding = "ASSETS"
@@ -31,3 +28,11 @@ class_name = "VaultAuth"
 [[migrations]]
 tag = "auth-v2"
 new_sqlite_classes = ["VaultAuth"]
+
+[triggers]
+crons = ["17 * * * *"]
+
+# Optional Cloudflare Images transformations (owner opt-in only; review plan/charges).
+# [images]
+# binding = "IMAGES"
+# Also set VAULT_THUMBNAILS_ENABLED=true in the deployment environment.

@@ -4,15 +4,26 @@ on:
     branches: [main]
     paths:
       - 'android/**'
+      - 'public/**'
+      - 'scripts/**'
+      - 'test/**'
       - '.github/workflows/android-build.yml'
     tags: ['android-v*']
+  pull_request:
+    paths:
+      - 'public/**'
+      - 'src/**'
+      - 'scripts/**'
+      - 'test/**'
+      - 'android/**'
+      - '.github/workflows/android-build.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -49,16 +60,58 @@ jobs:
           node-version: '22'
       - name: Verify web regression tests
         run: node --test test/*.test.js
+      - name: Verify mobile settings and gallery interactions
+        run: |
+          npm install --no-save --package-lock=false playwright@1.62.1
+          UI_CHROME_PATH="$(command -v google-chrome)" UI_SMOKE_ARTIFACTS="$RUNNER_TEMP/vault-ui" node test/ui-smoke.mjs
+      - name: Upload UI verification screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-vault-ui-verification
+          path: ${{ runner.temp }}/vault-ui/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Test native origin policy
         run: |
           mkdir -p "$RUNNER_TEMP/vault-origin-check"
           javac -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/OriginPolicy.java android/checks/OriginPolicyCheck.java
           java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.OriginPolicyCheck
+          javac -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/OriginPolicy.java android/app/src/main/java/com/tanawut/imagevault/WebShellPolicy.java android/checks/WebShellPolicyCheck.java
+          java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.WebShellPolicyCheck
           javac -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/GalleryPolicy.java android/checks/GalleryPolicyCheck.java
           java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.GalleryPolicyCheck
+          javac -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/TransferPacer.java android/checks/TransferPacerCheck.java
+          java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.TransferPacerCheck
+          javac -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/DownloadSpool.java android/checks/DownloadSpoolCheck.java
+          java -cp "$RUNNER_TEMP/vault-origin-check:$ANDROID_HOME/platforms/android-35/android.jar" com.tanawut.imagevault.DownloadSpoolCheck
       - name: Build debug APK
         if: "!startsWith(github.ref, 'refs/tags/android-v')"
-        run: gradle --no-daemon -p android assembleDebug lintDebug
+        run: gradle --no-daemon -p android assembleDebug lintDebug assemblePreview lintPreview
+      - name: Enable emulator acceleration
+        if: "!startsWith(github.ref, 'refs/tags/android-v')"
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify installed APK settings on Android
+        if: "!startsWith(github.ref, 'refs/tags/android-v')"
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: gradle --no-daemon -p android connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.tanawut.imagevault.BundledWebUiTest
+      - name: Upload Android UI test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-vault-android-ui-report
+          path: android/app/build/reports/androidTests/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Prepare private release signing
         if: startsWith(github.ref, 'refs/tags/android-v')
         env:
@@ -90,9 +143,30 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
             cp android/app/build/outputs/apk/release/app-release.apk out/ImageVault.apk
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk out/ImageVault-debug.apk
+            cp android/app/build/outputs/apk/debug/app-debug.apk out/ImageVault-alpha15-debug.apk
+            cp android/app/build/outputs/apk/preview/app-preview.apk out/ImageVault-alpha15.apk
           fi
           (cd out && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Verify packaged APK assets and signatures
+        run: |
+          python3 - <<'PYAPK'
+          from pathlib import Path
+          import os, subprocess, zipfile
+          tools=Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
+          report=[]
+          for apk in sorted(Path('out').glob('*.apk')):
+              signature=subprocess.check_output([str(tools/'apksigner'),'verify','--verbose','--print-certs',str(apk)],text=True)
+              metadata=subprocess.check_output([str(tools/'aapt'),'dump','badging',str(apk)],text=True)
+              package='com.tanawut.imagevault.alpha15' if apk.name=='ImageVault-alpha15.apk' else 'com.tanawut.imagevault.debug' if apk.name.endswith('-debug.apk') else 'com.tanawut.imagevault'
+              assert "package: name='"+package+"'" in metadata, metadata
+              with zipfile.ZipFile(apk) as z:
+                  for name in ['index.html','app.js','style.css','offline.js','transfer.js','gallery-cache.js','bundle.json']:
+                      assert 'assets/vault-shell/'+name in z.namelist(),name
+                  assert b'/__vault_app__/15/app.js' in z.read('assets/vault-shell/index.html')
+              report.append(apk.name+'\n'+signature+'\n'+'\n'.join(line for line in metadata.splitlines() if line.startswith(('package:','application-label:','sdkVersion:','targetSdkVersion:'))))
+          Path('out/APK-VERIFICATION.txt').write_text('\n\n'.join(report))
+          print('Verified APK signatures, package identities, and bundled UI assets')
+          PYAPK
       - uses: actions/upload-artifact@v4
         with:
           name: image-vault-android

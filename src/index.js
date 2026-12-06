@@ -5,9 +5,42 @@ const IMAGE_TYPES = new Map([
 ]);
 const VIDEO_TYPES = new Map([['video/mp4','mp4'],['video/webm','webm'],['video/quicktime','mov']]);
 const MEDIA_TYPES = new Map([...IMAGE_TYPES,...VIDEO_TYPES]);
-const STORAGE_LIMIT = 9_990_000_000;
+const DEFAULT_STORAGE_LIMIT = 9_990_000_000;
 const FREE_STORAGE = 10_000_000_000;
-const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // legacy buffered endpoint
+const MULTIPART_CHUNK = 16 * 1024 * 1024;
+const MULTIPART_MAX_PARTS = 10_000; // Cloudflare R2 multipart protocol limit
+const MAX_MULTIPART_BYTES = MULTIPART_CHUNK * MULTIPART_MAX_PARTS;
+const MULTIPART_RESERVE = 128 * 1024;
+const MULTIPART_INIT_OVERHEAD = 4096;
+// Default protects the free storage allowance. Paid capacity is an explicit owner setting.
+function storageLimit(env) {
+  const raw=env.VAULT_STORAGE_LIMIT_BYTES;
+  if(raw===undefined||raw===null||raw==='')return DEFAULT_STORAGE_LIMIT;
+  if(!/^\d+$/.test(String(raw)))throw Error('Invalid VAULT_STORAGE_LIMIT_BYTES');
+  const n=Number(raw);
+  if(!Number.isSafeInteger(n)||n<1)throw Error('Invalid VAULT_STORAGE_LIMIT_BYTES');
+  return n;
+}
+function multipartReserve(size){
+  // Include enough space for growing part ETag metadata; preserve alpha.7 reservations.
+  return Math.max(MULTIPART_RESERVE,Math.ceil(size/MULTIPART_CHUNK)*128+MULTIPART_INIT_OVERHEAD);
+}
+function maxMultipartForBudget(budget){
+  let low=0,high=Math.min(MAX_MULTIPART_BYTES,Math.max(0,budget));
+  while(low<high){
+    const mid=low+Math.ceil((high-low)/2);
+    if(mid+multipartReserve(mid)+MULTIPART_INIT_OVERHEAD<=budget)low=mid;
+    else high=mid-1;
+  }
+  return low;
+}
+function storageInfo(env,usedBytes){
+  const limitBytes=storageLimit(env),remainingBytes=Math.max(0,limitBytes-usedBytes);
+  return {usedBytes,limitBytes,freeBytes:FREE_STORAGE,reserveBytes:Math.max(0,FREE_STORAGE-limitBytes),remainingBytes,multipartMaxBytes:MAX_MULTIPART_BYTES,maxUploadBytes:maxMultipartForBudget(remainingBytes)};
+}
+const MULTIPART_TTL = 6 * 60 * 60;
+const OFFLINE_TTL = 8 * 60 * 60, OFFLINE_PART = 256 * 1024, OFFLINE_MAX = 1024 * 1024 * 1024;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
 const SESSION_COOKIE = 'image_vault_session';
@@ -87,6 +120,44 @@ function serviceAuthorized(request, env) {
   const match = /^Bearer ([^\s]{1,512})$/i.exec(request.headers.get('authorization') || '');
   return !!expected && !!match && constantTimeEqual(match[1], expected);
 }
+// Upload-only, single-object capabilities survive UI auto-lock, not password rotation.
+async function uploadTicket(request,env){
+  if(!env.VAULT_VIEW_PASSWORD||!env.VAULT_SESSION_SECRET)return null;
+  const token=request.headers.get('x-vault-upload-ticket')||'';
+  if(token.length>2048)return null;
+  const [body,sig,extra]=token.split('.');
+  if(!body||!sig||extra)return null;
+  try{
+    if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
+    const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
+    if(!['vault-upload-v1','vault-upload-v2'].includes(p.sub)||!ID_RE.test(p.id)||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+(p.sub==='vault-upload-v2'?MULTIPART_TTL:7200)||!MEDIA_TYPES.has(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>(p.sub==='vault-upload-v2'?MAX_MULTIPART_BYTES:MAX_VIDEO_BYTES)||(p.album&&!ID_RE.test(p.album)))return null;
+    return p;
+  }catch{return null;}
+}
+// Read-only, short-lived capability for one immutable object. It deliberately
+// survives UI logout, but cannot list the vault, write files or read another ID.
+async function downloadTicket(request,env){
+  if(!env.VAULT_VIEW_PASSWORD||!env.VAULT_SESSION_SECRET)return null;
+  const token=request.headers.get('x-vault-download-ticket')||'';
+  if(!token||token.length>2048)return null;
+  const [body,sig,extra]=token.split('.');
+  if(!body||!sig||extra)return null;
+  try{
+    if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
+    const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
+    if(p.sub!=='vault-offline-v1'||!ID_RE.test(p.id||'')||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+OFFLINE_TTL||!Number.isSafeInteger(p.size)||p.size<1||p.size>OFFLINE_MAX||typeof p.etag!=='string'||!p.etag||p.etag.length>256||typeof p.key!=='string'||!p.key.startsWith('users/'+p.owner+'/images/')||!p.key.split('/').pop().match(new RegExp('(?:^|_)'+p.id+'\\.(?:png|jpg|webp|mp4|webm|mov)$','i')))return null;
+    return p;
+  }catch{return null;}
+}
+
+function renamedName(value,mime){
+  if(typeof value!=='string'||/[\u0000-\u001f\u007f/\\]/.test(value))return '';
+  const name=value.trim(),ext=MEDIA_TYPES.get(mime);
+  if(!ext||!name||name==='.'||name==='..')return '';
+  const endings=mime==='image/jpeg'?/\.jpe?g$/i:new RegExp('\\.'+ext+'$','i');
+  const final=endings.test(name)?name:name.replace(/\.(png|jpe?g|webp|mp4|webm|mov)$/i,'')+'.'+ext;
+  return final.length<=180&&final!=='.'+ext?final:'';
+}
 function objectKey(userId, id, mime, createdAt = Date.now()) {
   const ext = MEDIA_TYPES.get(mime);
   const stamp = String(Math.max(0, Number(createdAt) || Date.now())).padStart(13, '0');
@@ -124,6 +195,40 @@ function itemFromObject(object) {
     aspect: m.aspect || '',
   };
 }
+async function namedItem(bucket,userId,object){
+  const item=itemFromObject(object);
+  if(object.customMetadata?.multipart==='1'){
+    const index=await bucket.head(indexKey(userId,item.id));
+    if(index?.customMetadata?.displayName)item.name=index.customMetadata.displayName;
+  }
+  return item;
+}
+// Compare display filenames across the entire owner library, including renamed multipart objects.
+// Read metadata only; no media bodies or content hashes are needed.
+const nameKey=name=>safeText(name,180).normalize('NFC').toLowerCase();
+async function findDuplicate(bucket,owner,name,excludeId=''){
+  const wanted=nameKey(name);if(!wanted)return null;
+  const root=`users/${owner}/`,renames=new Map();
+  let cursor;
+  do{
+    const page=await bucket.list({prefix:root+'indexes/',limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
+    for(const o of page.objects)if(o.customMetadata?.displayName)renames.set(o.key.slice((root+'indexes/').length,-5),o.customMetadata.displayName);
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid index cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  do{
+    const page=await bucket.list({prefix:root+'images/',limit:1000,include:['customMetadata','httpMetadata'],...(cursor?{cursor}:{})});
+    for(const o of page.objects){
+      const item=itemFromObject(o);
+      if(o.customMetadata?.multipart==='1'&&renames.has(item.id))item.name=renames.get(item.id);
+      if(item.id!==excludeId&&nameKey(item.name)===wanted)return item;
+    }
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid media cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  return null;
+}
+const duplicateResult=(item,extra={})=>json({duplicate:true,id:item.id,name:item.name,...extra});
 async function listObjects(bucket, userId, cursor, limit, imagesOnly = false) {
   const result = await bucket.list({
     prefix: `users/${userId}/images/`,
@@ -133,12 +238,12 @@ async function listObjects(bucket, userId, cursor, limit, imagesOnly = false) {
   });
   return {
     // Object keys encode reverse timestamps, so R2's default lexicographic order is newest-first.
-    items: result.objects.map(itemFromObject).filter(x => !imagesOnly || IMAGE_TYPES.has(x.mime)),
+    items: (await Promise.all(result.objects.map(o=>namedItem(bucket,userId,o)))).filter(x => !imagesOnly || IMAGE_TYPES.has(x.mime)),
     truncated: !!result.truncated,
     cursor: result.truncated ? result.cursor : null,
   };
 }
-function contentResponse(object, download = false, range = null) {
+function contentResponse(object, download = false, range = null, displayName = '') {
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set('etag', object.httpEtag);
@@ -148,7 +253,10 @@ function contentResponse(object, download = false, range = null) {
   headers.set('x-frame-options','DENY');
   headers.set('x-content-type-options', 'nosniff');
   headers.set('content-security-policy', "default-src 'none'; sandbox");
-  headers.set('content-disposition', `${download ? 'attachment' : 'inline'}; filename="${object.key.split('/').pop()}"`);
+  const fallback=object.key.split('/').pop();
+  const name=renamedName(displayName||object.customMetadata?.name,object.customMetadata?.mime)||fallback;
+  const encoded=encodeURIComponent(name.toWellFormed()).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
+  headers.set('content-disposition',`${download?'attachment':'inline'}; filename="${fallback}"; filename*=UTF-8''${encoded}`);
   headers.set('accept-ranges','bytes');
   headers.set('content-length',String(range ? range.length : object.size));
   if (range) headers.set('content-range',`bytes ${range.offset}-${range.offset+range.length-1}/${object.size}`);
@@ -156,29 +264,33 @@ function contentResponse(object, download = false, range = null) {
 }
 
 
-async function readThumbnail(env, key) {
-  if (!key) return json({error:'ไม่พบไฟล์'}, 404);
-  if (!env.IMAGES) return json({error:'ภาพย่อยังไม่พร้อม'}, 503);
-  const object = await env.IMAGE_BUCKET.get(key);
-  if (!object) return json({error:'ไม่พบไฟล์'}, 404);
-  if (!IMAGE_TYPES.has(itemFromObject(object).mime)) return json({error:'รองรับภาพนิ่งเท่านั้น'}, 415);
-  try {
-    const output = await env.IMAGES.input(object.body)
-      .transform({width:256, height:256, fit:'scale-down'})
-      .output({format:'image/webp', quality:72});
-    const response = output.response();
-    if (!response.ok) return json({error:'สร้างภาพย่อไม่สำเร็จ'}, 502);
-    return new Response(response.body, {headers:{
-      'content-type':'image/webp', 'cache-control':'private, no-store',
-      'x-content-type-options':'nosniff', 'cross-origin-resource-policy':'same-origin',
-      'referrer-policy':'no-referrer', 'content-security-policy':"default-src 'none'; sandbox"
-    }});
-  } catch {
-    return json({error:'สร้างภาพย่อไม่สำเร็จ'}, 502);
+// Optional owner-enabled Cloudflare image transformations. Authorization and
+// original object lookup happen in the existing viewer/service routes.
+function thumbnailsEnabled(env) {
+  return !!env.IMAGES && String(env.VAULT_THUMBNAILS_ENABLED||'').toLowerCase()==='true';
+}
+async function readThumbnail(env,key) {
+  if(!key)return json({error:'ไม่พบไฟล์'},404);
+  if(!thumbnailsEnabled(env))return json({error:'ภาพย่อยังไม่พร้อม'},503);
+  const object=await env.IMAGE_BUCKET.get(key);
+  if(!object)return json({error:'ไม่พบไฟล์'},404);
+  if(!IMAGE_TYPES.has(itemFromObject(object).mime)){
+    try{await object.body?.cancel();}catch{}
+    return json({error:'รองรับภาพนิ่งเท่านั้น'},415);
   }
+  try{
+    const output=await env.IMAGES.input(object.body).transform({width:256,height:256,fit:'scale-down'}).output({format:'image/webp',quality:72});
+    const response=output.response();
+    if(!response.ok)return json({error:'สร้างภาพย่อไม่สำเร็จ'},502);
+    return new Response(response.body,{headers:{
+      'content-type':'image/webp','cache-control':'private, no-store',
+      'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin',
+      'referrer-policy':'no-referrer','x-frame-options':'DENY','content-security-policy':"default-src 'none'; sandbox"
+    }});
+  }catch{return json({error:'สร้างภาพย่อไม่สำเร็จ'},502);}
 }
 
-async function readMedia(bucket,key,request,download) {
+async function readMedia(bucket,key,request,download,displayName='') {
   if (!key) return json({error:'ไม่พบไฟล์'},404);
   const raw=request.headers.get('range');
   let range=null;
@@ -195,7 +307,7 @@ async function readMedia(bucket,key,request,download) {
     range={offset:start,length:end-start+1};
   }
   const object=await bucket.get(key,range?{range}:undefined);
-  return object?contentResponse(object,download,range):json({error:'ไม่พบไฟล์'},404);
+  return object?contentResponse(object,download,range,displayName):json({error:'ไม่พบไฟล์'},404);
 }
 function validImageSignature(mime, b) {
   const matches = (offset, sig) => sig.every((n,i) => b[offset+i] === n);
@@ -206,14 +318,15 @@ function validImageSignature(mime, b) {
   if (mime === 'video/webm') return b.length >= 8 && matches(0,[26,69,223,163]);
   return false;
 }
-async function storeImage(request, env, userId, id, browserMeta = null) {
+async function storeImage(request, env, userId, id, browserMeta = null, suppliedBytes = null) {
     const mime = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!MEDIA_TYPES.has(mime)) return json({ error: 'รองรับ PNG, JPEG, WebP, MP4, WebM และ MOV' }, 415);
     const maxBytes=VIDEO_TYPES.has(mime)?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES;
     const contentLength = Number(request.headers.get('content-length') || 0);
     if (contentLength > maxBytes) return json({ error: 'Image exceeds the 50 MB limit' }, 413);
-    const bytes = await request.arrayBuffer();
+    const bytes = suppliedBytes || await request.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > maxBytes) return json({ error: 'Invalid image size' }, 413);
+    if(browserMeta?.expectedSize!==undefined&&bytes.byteLength!==browserMeta.expectedSize)return json({error:'Upload size mismatch'},400);
     let meta = browserMeta || {};
     if (!validImageSignature(mime, new Uint8Array(bytes))) return json({ error: 'ไฟล์ไม่ตรงกับชนิดสื่อ' }, 415);
     if (!browserMeta) { try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta') || ''))); } catch { /* optional metadata */ } }
@@ -281,6 +394,15 @@ async function handleAlbums(request,env,url,owner) {
       return json({id,name},201);
     }
   }
+  // Lightweight album membership: the client shares the metadata catalog across albums.
+  const membership=/^\/api\/albums\/([0-9a-f-]{36})\/members$/.exec(url.pathname);
+  if(membership&&method==='GET'){
+    const album=membership[1];if(!ID_RE.test(album)||!(await bucket.head(albumKey(owner,album))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const prefix=memberRoot(owner,album),cursor=url.searchParams.get('cursor');
+    const page=await bucket.list({prefix,limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
+    const ids=page.objects.filter(o=>o.customMetadata?.key?.startsWith('users/'+owner+'/images/')).map(o=>o.key.slice(prefix.length,-5)).filter(id=>ID_RE.test(id));
+    return json({ids,cursor:page.truncated?page.cursor:null});
+  }
   const match = /^\/api\/albums\/([0-9a-f-]{36})(?:\/images(?:\/([0-9a-f-]{36}))?)?$/.exec(url.pathname);
   if (!match || !ID_RE.test(match[1]) || (match[2] && !ID_RE.test(match[2]))) return json({error:'Not found'},404);
   const [,album,id] = match;
@@ -292,7 +414,7 @@ async function handleAlbums(request,env,url,owner) {
       const key = m.customMetadata?.key;
       if (!key || !key.startsWith(`users/${owner}/images/`)) return null;
       const o = await bucket.head(key);
-      return o ? itemFromObject(o) : null;
+      return o ? namedItem(bucket,owner,o) : null;
     }));
     return json({items:items.filter(Boolean),cursor:page.truncated?page.cursor:null,truncated:!!page.truncated});
   }
@@ -328,16 +450,16 @@ async function handleInternal(request, env, url) {
   if (!env.IMAGE_BUCKET) return json({ error: 'R2 bucket binding is missing' }, 503);
   if (url.pathname === '/internal/v1/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
-    return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
+    return json(storageInfo(env,usedBytes));
   }
   const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36})(?:\/(file|thumbnail))?)?$/i.exec(url.pathname);
   if (!match) return json({ error: 'Not found' }, 404);
   const [, userId, id] = match;
   if(String(env.VAULT_SERVICE_OWNER_ONLY||'').toLowerCase()==='true'&&userId!==await viewerOwner(env))return json({error:'Service owner not allowed'},403);
   if (id && !ID_RE.test(id)) return json({error:'Invalid ID'},400);
-  if (match[3] === 'thumbnail') {
-    if (request.method !== 'GET') return json({error:'Method not allowed'}, 405);
-    return readThumbnail(env, await getObjectKey(env.IMAGE_BUCKET, userId, id));
+  if(match[3]==='thumbnail'){
+    if(request.method!=='GET')return json({error:'Method not allowed'},405);
+    return readThumbnail(env,await getObjectKey(env.IMAGE_BUCKET,userId,id));
   }
   const isList = !id;
   if (isList && request.method === 'GET') {
@@ -358,6 +480,342 @@ async function handleInternal(request, env, url) {
     return json({ ok: true, id });
   }
   return json({ error: 'Method not allowed' }, 405, { allow: isList ? 'GET' : 'GET, PUT, DELETE' });
+}
+
+const UPLOAD_CHUNK=1024*1024;
+const uploadRoot=p=>'pending-uploads/'+p.exp+'/'+p.owner+'/'+p.id+'/';
+// Reserve full size before creating R2 multipart; do not assemble large objects in Worker RAM.
+const multipartStateKey=p=>uploadRoot(p)+'multipart.json';
+async function multipartUpload(request,env,url,p){
+  const bucket=env.IMAGE_BUCKET,raw=env.rawMultipartBucket,action=url.searchParams.get('action');
+  if(!raw?.createMultipartUpload)return json({error:'Multipart storage unavailable'},503);
+  const key=objectKey(p.owner,p.id,p.mime,p.createdAt),stateKey=multipartStateKey(p),count=Math.ceil(p.size/MULTIPART_CHUNK);
+  const existing=await raw.get(stateKey);
+  let state=existing?await existing.json():null;
+  const save=async row=>{
+    const body=JSON.stringify(row),stateBytes=utf8.encode(body).byteLength;
+    // bucketUsage already counts the state object's bytes. Keep the active
+    // reservation constant as the part list grows, rather than double-counting it.
+    const overhead=multipartReserve(p.size);
+    if(row.status==='active'&&stateBytes>overhead)throw Error('Multipart state exceeds reservation');
+    const reserved=row.status==='active'?p.size+overhead-stateBytes:0;
+    await raw.put(stateKey,body,{httpMetadata:{contentType:'application/json'},customMetadata:{reservedBytes:String(reserved)}});state=row;
+  };
+  const completed=await raw.head(key);
+  async function finishIndex(){
+    if(!completed||completed.size!==p.size)return json({error:'Stored size mismatch'},502);
+    // Release reservation after the object is visible; repair index on subsequent status.
+    if(state?.status!=='finished')await save({status:'finished',key});
+    if(!(await bucket.head(indexKey(p.owner,p.id))))await bucket.put(indexKey(p.owner,p.id),JSON.stringify({key,mime:p.mime,sizeBytes:p.size}),{httpMetadata:{contentType:'application/json'}});
+    let warning;
+    if(p.album&&await bucket.head(albumKey(p.owner,p.album)))try{await addMember(bucket,p.owner,p.album,p.id,key);}catch{warning='File saved; album assignment failed';}
+    return json({id:p.id,completed:true,next:count,chunkSize:MULTIPART_CHUNK,...(warning?{warning}:{})});
+  }
+  if(completed){
+    if(action==='status'||action==='finish')return finishIndex();
+    return json({error:'File already saved',completed:true},409);
+  }
+  if(state?.status==='finished'||state?.status==='cancelled')return action==='cancel'&&state.status==='cancelled'?json({cancelled:true}):json({error:'Upload closed'},410);
+  if(action==='cancel'){
+    if(state?.uploadId)await raw.resumeMultipartUpload(key,state.uploadId).abort();
+    await save({status:'cancelled',key});return json({cancelled:true});
+  }
+  if(!['status','part','finish'].includes(action))return json({error:'Unknown upload action'},400);
+  if(state?.status==='duplicate')return duplicateResult(state.item,{completed:true,next:count,chunkSize:MULTIPART_CHUNK});
+  if(action==='status'||action==='finish'||(action==='part'&&url.searchParams.get('index')==='0')){
+    const duplicate=await findDuplicate(bucket,p.owner,p.name,p.id);
+    if(duplicate){
+      if(state?.uploadId){await raw.resumeMultipartUpload(key,state.uploadId).abort();await save({status:'duplicate',key,item:{id:duplicate.id,name:duplicate.name}});}
+      return duplicateResult(duplicate,{completed:true,next:count,chunkSize:MULTIPART_CHUNK});
+    }
+  }
+  if(!state){
+    if(action!=='status')return json({error:'Initialize upload first'},409);
+    if(p.album&&!(await bucket.head(albumKey(p.owner,p.album))))return json({error:'Album no longer exists'},404);
+    await env.checkQuota(p.size+multipartReserve(p.size)+MULTIPART_INIT_OVERHEAD);
+    const upload=await raw.createMultipartUpload(key,{httpMetadata:{contentType:p.mime,cacheControl:'private, max-age=300'},customMetadata:{mime:p.mime,name:p.name,createdAt:String(p.createdAt),archivedAt:String(Date.now()),provider:'manual',multipart:'1'}});
+    try{await save({status:'active',key,uploadId:upload.uploadId,parts:[]});}catch(e){try{await upload.abort();}catch{}throw e;}
+  }
+  const next=state.parts.length;
+  if(action==='status')return json({next,chunkSize:MULTIPART_CHUNK,completed:false});
+  const upload=raw.resumeMultipartUpload(key,state.uploadId);
+  if(action==='part'){
+    const rawIndex=url.searchParams.get('index');
+    if(!/^\d{1,4}$/.test(rawIndex||''))return json({error:'Invalid part'},400);
+    const i=Number(rawIndex);if(i>=count||i>next)return json({error:'Unexpected part',next},409);
+    if(i<next)return json({next,completed:false});
+    const size=Math.min(MULTIPART_CHUNK,p.size-i*MULTIPART_CHUNK);
+    if(Number(request.headers.get('content-length'))!==size)return json({error:'Invalid part length'},400);
+    const bytes=await request.arrayBuffer();
+    if(bytes.byteLength!==size)return json({error:'Invalid part length'},400);
+    if(i===0&&!validImageSignature(p.mime,new Uint8Array(bytes)))return json({error:'Invalid media signature'},415);
+    const part=await upload.uploadPart(i+1,bytes);
+    await save({...state,parts:[...state.parts,{partNumber:part.partNumber,etag:part.etag}]});
+    return json({next:i+1,completed:false});
+  }
+  if(next!==count)return json({error:'Missing parts',next},409);
+  if(p.album&&!(await bucket.head(albumKey(p.owner,p.album))))return json({error:'Album no longer exists'},404);
+  const saved=await upload.complete(state.parts);
+  if(saved.size!==p.size)return json({error:'Stored size mismatch'},502);
+  // Reservation is counted in quota until complete; then the final object replaces it.
+  await save({status:'finished',key});
+  await bucket.put(indexKey(p.owner,p.id),JSON.stringify({key,mime:p.mime,sizeBytes:p.size}),{httpMetadata:{contentType:'application/json'}});
+  let warning;
+  if(p.album)try{await addMember(bucket,p.owner,p.album,p.id,key);}catch{warning='File saved; album assignment failed';}
+  return json({id:p.id,completed:true,next:count,chunkSize:MULTIPART_CHUNK,...(warning?{warning}:{})},201);
+}
+async function chunkUpload(request,env,url,p){
+  if(p.sub==='vault-upload-v2')return multipartUpload(request,env,url,p);
+  const bucket=env.IMAGE_BUCKET,root=uploadRoot(p),cancelKey=root+'cancelled',action=url.searchParams.get('action');
+  const key=objectKey(p.owner,p.id,p.mime,p.createdAt),count=Math.ceil(p.size/UPLOAD_CHUNK);
+  const completed=await bucket.head(key);
+  if(completed){
+    if(action==='finish'||action==='status'){
+      if(!(await bucket.head(indexKey(p.owner,p.id))))await bucket.put(indexKey(p.owner,p.id),JSON.stringify({key,mime:p.mime,sizeBytes:completed.size}),{httpMetadata:{contentType:'application/json'}});
+      if(p.album&&await bucket.head(albumKey(p.owner,p.album)))try{await addMember(bucket,p.owner,p.album,p.id,key);}catch{}
+      const page=await bucket.list({prefix:root,limit:100});if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));
+      return json({completed:true,next:count});
+    }
+    return json({error:'File already saved',completed:true},409);
+  }
+  if(action==='cancel'){
+    await bucket.put(cancelKey,'cancelled');
+    const page=await bucket.list({prefix:root+'part-',limit:100});if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));
+    return json({cancelled:true});
+  }
+  if(await bucket.head(cancelKey))return json({error:'Upload cancelled'},410);
+  if(action==='status'||action==='finish'||(action==='part'&&url.searchParams.get('index')==='0')){
+    const duplicate=await findDuplicate(bucket,p.owner,p.name,p.id);
+    if(duplicate){
+      const parts=await bucket.list({prefix:root+'part-',limit:100});
+      if(parts.objects.length)await bucket.delete(parts.objects.map(x=>x.key));
+      return duplicateResult(duplicate,{completed:true,next:count,chunkSize:UPLOAD_CHUNK});
+    }
+  }
+  const page=await bucket.list({prefix:root+'part-',limit:100});
+  const present=new Map(page.objects.map(o=>[o.key,o.size]));
+  const partKey=i=>root+'part-'+String(i).padStart(3,'0');
+  const partSize=i=>Math.min(UPLOAD_CHUNK,p.size-i*UPLOAD_CHUNK);
+  let next=0;while(next<count&&present.get(partKey(next))===partSize(next))next++;
+  if(action==='status')return json({next,chunkSize:UPLOAD_CHUNK,completed:false});
+  if(action==='part'){
+    const raw=url.searchParams.get('index');if(!/^\d{1,2}$/.test(raw||''))return json({error:'Invalid part'},400);
+    const i=Number(raw);if(i>=count||i>next)return json({error:'Unexpected part',next},409);
+    if(i<next)return json({next,completed:false});
+    const size=partSize(i);
+    if(Number(request.headers.get('content-length'))!==size)return json({error:'Invalid part length'},400);
+    const bytes=await request.arrayBuffer();
+    if(bytes.byteLength!==size)return json({error:'Invalid part length'},400);
+    if(i===0&&!validImageSignature(p.mime,new Uint8Array(bytes)))return json({error:'Invalid media signature'},415);
+    await bucket.put(partKey(i),bytes,{sha256:await crypto.subtle.digest('SHA-256',bytes)});
+    return json({next:i+1,completed:false});
+  }
+  if(action==='finish'){
+    if(next!==count)return json({error:'Missing parts',next},409);
+    if(p.album&&!(await bucket.head(albumKey(p.owner,p.album))))return json({error:'Album no longer exists'},404);
+    const bytes=new Uint8Array(p.size);
+    for(let i=0;i<count;i++){
+      const o=await bucket.get(partKey(i));if(!o)return json({error:'Missing part',next:i},409);
+      const b=new Uint8Array(await new Response(o.body).arrayBuffer());if(b.length!==partSize(i))return json({error:'Invalid stored part'},502);bytes.set(b,i*UPLOAD_CHUNK);
+    }
+    const result=await storeImage(new Request('https://vault-upload.internal',{headers:{'content-type':p.mime}}),env,p.owner,p.id,{name:p.name,provider:'manual',createdAt:p.createdAt,expectedSize:p.size},bytes.buffer);
+    if(!result.ok)return result;
+    const saved=await result.json();let warning;
+    if(p.album)try{await addMember(bucket,p.owner,p.album,p.id,saved.key);}catch{warning='File saved; album assignment failed';}
+    if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));
+    return json({...saved,completed:true,next:count,...(warning?{warning}:{})},201);
+  }
+  return json({error:'Unknown upload action'},400);
+}
+
+const PROJECT_HISTORY_LIMIT=100_000_000;
+const projectRoot=owner=>'users/'+owner+'/projects/';
+const projectKey=(owner,id)=>projectRoot(owner)+id+'/project.json';
+const projectFiles=(owner,id)=>projectRoot(owner)+id+'/files/';
+async function projectListAll(bucket,prefix){
+  const objects=[];let cursor;
+  do{
+    const page=await bucket.list({prefix,limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
+    objects.push(...page.objects);
+    if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid project cursor');
+    cursor=page.truncated?page.cursor:null;
+  }while(cursor);
+  return objects;
+}
+function projectFilename(value){
+  if(typeof value!=='string'||/[\u0000-\u001f\u007f/\\]/.test(value))return '';
+  const name=value.trim();
+  return name&&name!=='.'&&name!=='..'&&name.length<=180?name:'';
+}
+async function readProject(bucket,owner,id){
+  const obj=await bucket.get(projectKey(owner,id));return obj?obj.json():null;
+}
+async function projectVersions(bucket,owner,project){
+  const rows=await projectListAll(bucket,projectFiles(owner,project.id));
+  return rows.map(o=>({id:o.key.split('/').pop(),name:o.customMetadata?.name||'file',sizeBytes:o.size,createdAt:Number(o.uploaded?.getTime?.()||0),key:o.key})).sort((a,b)=>
+    Number(b.id===project.latestId)-Number(a.id===project.latestId)||b.createdAt-a.createdAt||b.id.localeCompare(a.id));
+}
+async function projectDetails(bucket,owner,project){
+  const versions=await projectVersions(bucket,owner,project);
+  return {...project,latestId:versions[0]?.id||null,totalBytes:versions.reduce((n,v)=>n+v.sizeBytes,0),limitBytes:PROJECT_HISTORY_LIMIT,versions:versions.map(({key,...v})=>v)};
+}
+async function writeProject(bucket,owner,project){
+  await bucket.put(projectKey(owner,project.id),JSON.stringify(project),{httpMetadata:{contentType:'application/json'}});
+}
+async function pruneProject(bucket,owner,project){
+  const versions=await projectVersions(bucket,owner,project);
+  let total=versions.reduce((n,v)=>n+v.sizeBytes,0),removed=0;
+  // Always keep the newest successfully saved version, even if it alone exceeds 100 MB.
+  for(let i=versions.length-1;i>0&&total>PROJECT_HISTORY_LIMIT;i--){
+    await bucket.delete(versions[i].key);total-=versions[i].sizeBytes;removed++;
+  }
+  return removed;
+}
+async function projectUpload(request,env,url,owner,project,expiry,id){
+  const bucket=env.IMAGE_BUCKET,raw=env.rawMultipartBucket;
+  const stateKey='pending-uploads/'+expiry+'/'+owner+'/'+id+'/multipart.json';
+  const key=projectFiles(owner,project.id)+id,action=url.searchParams.get('action');
+  if(!Number.isSafeInteger(expiry)||expiry<=Math.floor(Date.now()/1000))return json({error:'งานอัปโหลดหมดอายุ'},410);
+  const stored=await raw.get(stateKey);if(!stored)return json({error:'ไม่พบงานอัปโหลด'},404);
+  let row=await stored.json();
+  if(row.projectId!==project.id||row.key!==key)return json({error:'ไม่พบงานอัปโหลด'},404);
+  const count=Math.ceil(row.size/MULTIPART_CHUNK);
+  async function save(status,extra={}){
+    row={...row,...extra,status};
+    const body=JSON.stringify(row),overhead=multipartReserve(row.size),size=utf8.encode(body).byteLength;
+    if(status==='active'&&size>overhead)throw Error('Project reservation exceeded');
+    await raw.put(stateKey,body,{customMetadata:{reservedBytes:String(status==='active'?row.size+overhead-size:0)},httpMetadata:{contentType:'application/json'}});
+  }
+  const completed=await raw.head(key);
+  if(row.status==='finished'){
+    if(!completed)return json({error:'ไฟล์ถูกลบแล้ว'},410);
+    if(action==='finish'||action==='status'){
+      const removed=await pruneProject(bucket,owner,project);
+      return json({completed:true,next:count,removed,project:await projectDetails(bucket,owner,project)});
+    }
+    return json({error:'งานเสร็จแล้ว'},409);
+  }
+  if(row.status!=='active'&&row.status!=='active-completed')return json({error:'งานถูกยกเลิกแล้ว'},410);
+  if(completed){
+    if(action!=='finish'&&action!=='status')return json({error:'ไฟล์บันทึกแล้ว กรุณาตรวจสอบสถานะ'},409);
+    // Recover a completion if the connection failed after R2 completed the file.
+    if(completed.size!==row.size)throw Error('Project size mismatch');
+  }else{
+    const upload=raw.resumeMultipartUpload(key,row.uploadId);
+    if(action==='cancel'){
+      await upload.abort();await save('cancelled',{parts:[]});return json({cancelled:true});
+    }
+    const next=row.parts.length;
+    if(action==='status')return json({next,chunkSize:MULTIPART_CHUNK,completed:false});
+    if(action==='part'){
+      const index=url.searchParams.get('index');
+      if(!/^\d{1,4}$/.test(index||''))return json({error:'Invalid part'},400);
+      const i=Number(index);
+      if(i>=count||i>next)return json({error:'Unexpected part',next},409);
+      if(i<next)return json({next});
+      const size=Math.min(MULTIPART_CHUNK,row.size-i*MULTIPART_CHUNK);
+      if(Number(request.headers.get('content-length'))!==size)return json({error:'Invalid part size'},400);
+      const bytes=await request.arrayBuffer();if(bytes.byteLength!==size)return json({error:'Invalid part size'},400);
+      const part=await upload.uploadPart(i+1,bytes);
+      await save('active',{parts:[...row.parts,{partNumber:part.partNumber,etag:part.etag}]});
+      return json({next:i+1});
+    }
+    if(action!=='finish')return json({error:'Unknown upload action'},400);
+    if(next!==count)return json({error:'Missing parts',next},409);
+    const saved=await upload.complete(row.parts);
+    if(saved.size!==row.size)throw Error('Project size mismatch');
+  }
+  // Release reservation before metadata writes. Never prune old files before the new object exists.
+  const recovering=row.status==='active-completed'||!!completed;
+  const savedHead=completed||await raw.head(key);
+  if(!savedHead||savedHead.size!==row.size)throw Error('Project size mismatch');
+  const committedAt=savedHead.uploaded?.getTime?.()||Date.now();
+  await save('active-completed',{parts:[]});
+  const prior=project.latestId&&await raw.head(projectFiles(owner,project.id)+project.latestId);
+  if(!recovering||!prior||committedAt>=Number(prior.uploaded?.getTime?.()||0)){
+    project.latestId=id;project.updatedAt=Math.max(project.updatedAt,committedAt);
+    await writeProject(bucket,owner,project);
+  }
+  await save('finished',{parts:[]});
+  const removed=await pruneProject(bucket,owner,project);
+  return json({completed:true,next:count,removed,project:await projectDetails(bucket,owner,project)},201);
+}
+async function handleProjects(request,env,url,owner){
+  const bucket=env.IMAGE_BUCKET,method=request.method,root='/api/projects';
+  if(url.pathname===root){
+    if(method==='GET'){
+      const rows=(await projectListAll(bucket,projectRoot(owner))).filter(o=>o.key.endsWith('/project.json'));
+      const projects=[];
+      for(const o of rows){const obj=await bucket.get(o.key);if(obj){const p=await obj.json();const detail=await projectDetails(bucket,owner,p);const {versions,...summary}=detail;projects.push({...summary,latest:versions[0]||null,count:versions.length});}}
+      return json({projects:projects.sort((a,b)=>b.updatedAt-a.updatedAt)});
+    }
+    if(method==='POST'){
+      const body=await request.text();if(body.length>4096)return json({error:'Invalid project'},400);
+      let data;try{data=JSON.parse(body);}catch{return json({error:'Invalid project'},400);}
+      const name=safeText(data?.name,100);if(!name)return json({error:'กรุณาตั้งชื่อโปรเจกต์'},400);
+      const p={id:crypto.randomUUID(),name,createdAt:Date.now(),updatedAt:Date.now(),latestId:null};
+      await writeProject(bucket,owner,p);return json(p,201);
+    }
+    return json({error:'Method not allowed'},405);
+  }
+  const parts=url.pathname.slice(root.length+1).split('/'),id=parts[0];
+  if(!ID_RE.test(id))return json({error:'Not found'},404);
+  const project=await readProject(bucket,owner,id);if(!project)return json({error:'ไม่พบโปรเจกต์'},404);
+  if(parts.length===1){
+    if(method==='GET')return json(await projectDetails(bucket,owner,project));
+    if(method==='DELETE'){
+      const body=await request.text();if(body.length>4096)return json({error:'Invalid password'},400);
+      let data;try{data=JSON.parse(body);}catch{return json({error:'กรุณายืนยันรหัสผ่าน'},400);}
+      if(typeof data?.password!=='string'||!data.password)return json({error:'กรุณายืนยันรหัสผ่าน'},400);
+      const guard=await loginGuard(request,env,data.password);
+      if(!guard.ok)return json({error:guard.status===429?'ลองรหัสผ่านเกินกำหนด กรุณารอ 15 นาที':'รหัสผ่านไม่ถูกต้อง'},guard.status===429?429:403);
+      // Delete pending project uploads as well, under the same global write lock.
+      const raw=env.rawMultipartBucket;
+      for(const o of await projectListAll(raw,'pending-uploads/')){
+        if(!o.key.includes('/'+owner+'/')||!o.key.endsWith('/multipart.json'))continue;
+        const obj=await raw.get(o.key);if(!obj)continue;const row=await obj.json();
+        if(row.projectId!==id||!row.key?.startsWith(projectFiles(owner,id)))continue;
+        if(row.status==='active'&&row.uploadId&&!(await raw.head(row.key)))await raw.resumeMultipartUpload(row.key,row.uploadId).abort();
+        await raw.delete(o.key);
+      }
+      for(const o of await projectListAll(bucket,projectFiles(owner,id)))await bucket.delete(o.key);
+      await bucket.delete(projectKey(owner,id));return json({ok:true});
+    }
+  }
+  if(parts.length===2&&parts[1]==='uploads'&&method==='POST'){
+    const raw=env.rawMultipartBucket;
+    const body=await request.text();if(body.length>4096)return json({error:'Invalid upload'},400);
+    let data;try{data=JSON.parse(body);}catch{return json({error:'Invalid upload'},400);}
+    const name=projectFilename(data?.name),size=data?.size;
+    if(!name||!Number.isSafeInteger(size)||size<1||size>MAX_MULTIPART_BYTES)return json({error:'ชื่อหรือขนาดไฟล์ไม่ถูกต้อง'},400);
+    await env.checkQuota(size+multipartReserve(size)+MULTIPART_INIT_OVERHEAD);
+    const uploadId=crypto.randomUUID(),expiry=Math.floor(Date.now()/1000)+MULTIPART_TTL,key=projectFiles(owner,id)+uploadId;
+    const stateKey='pending-uploads/'+expiry+'/'+owner+'/'+uploadId+'/multipart.json';
+    const upload=await raw.createMultipartUpload(key,{httpMetadata:{contentType:'application/octet-stream',cacheControl:'private, no-store'},customMetadata:{name}});
+    const row={status:'active',key,projectId:id,size,name,uploadId:upload.uploadId,parts:[]},encoded=JSON.stringify(row);
+    try{await raw.put(stateKey,encoded,{httpMetadata:{contentType:'application/json'},customMetadata:{reservedBytes:String(size+multipartReserve(size)-utf8.encode(encoded).byteLength)}});}
+    catch(e){try{await upload.abort();}catch{}throw e;}
+    return json({uploadId,expiry,chunkSize:MULTIPART_CHUNK},201);
+  }
+  if(parts.length===4&&parts[1]==='uploads'&&ID_RE.test(parts[3])&&/^\d+$/.test(parts[2])&&method==='POST')
+    return projectUpload(request,env,url,owner,project,Number(parts[2]),parts[3]);
+  if(parts.length===3&&parts[1]==='files'&&ID_RE.test(parts[2])){
+    const key=projectFiles(owner,id)+parts[2];
+    if(method==='GET'){
+      const obj=await bucket.get(key);if(!obj)return json({error:'ไม่พบไฟล์'},404);
+      const name=projectFilename(obj.customMetadata?.name)||'project-file';
+      const encoded=encodeURIComponent(name.toWellFormed()).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
+      return new Response(obj.body,{headers:{'content-type':'application/octet-stream','content-disposition':"attachment; filename=\"project-file\"; filename*=UTF-8''"+encoded,'content-length':String(obj.size),'cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','x-frame-options':'DENY','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; sandbox"}});
+    }
+    if(method==='DELETE'){
+      if(!(await bucket.head(key)))return json({error:'ไม่พบไฟล์'},404);
+      await bucket.delete(key);
+      if(project.latestId===parts[2]){project.latestId=null;const versions=await projectVersions(bucket,owner,project);project.latestId=versions[0]?.id||null;}
+      project.updatedAt=Date.now();await writeProject(bucket,owner,project);
+      return json(await projectDetails(bucket,owner,project));
+    }
+  }
+  return json({error:'Not found'},404);
 }
 
 async function handleViewer(request, env, url) {
@@ -384,20 +842,98 @@ async function handleViewer(request, env, url) {
     if(p){const revoked=await authCall(env,'session:'+p.sid,'revoke',{exp:p.exp});if(!revoked.ok)return json({error:'ไม่สามารถยกเลิกเซสชันได้'},503,{'set-cookie':clearCookie()});}
     return json({ok:true},200,{'set-cookie':clearCookie()});
   }
+  if(url.pathname==='/api/background-download'&&request.method==='GET'){
+    const p=await downloadTicket(request,env);if(!p)return json({error:'Download ticket expired or invalid'},401);
+    const raw=request.headers.get('range')||'',m=/^bytes=(\d+)-(\d+)$/.exec(raw);
+    if(!m)return json({error:'Range required'},416);
+    const start=Number(m[1]),end=Number(m[2]);
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>=p.size||end-start+1>OFFLINE_PART)return json({error:'Invalid range'},416);
+    const object=await env.IMAGE_BUCKET.get(p.key,{range:{offset:start,length:end-start+1}});
+    if(!object)return json({error:'Not found'},404);
+    if(object.size!==p.size||object.httpEtag!==p.etag){try{await object.body?.cancel();}catch{}return json({error:'Object changed'},409);}
+    return contentResponse(object,false,{offset:start,length:end-start+1});
+  }
+  if(url.pathname==='/api/background-upload-chunks'&&request.method==='POST'){
+    const p=await uploadTicket(request,env);if(!p)return json({error:'Upload ticket expired or invalid'},401);
+    return chunkUpload(request,env,url,p);
+  }
+  if(url.pathname==='/api/background-upload'&&request.method==='POST'){
+    const p=await uploadTicket(request,env);
+    if(!p)return json({error:'Upload ticket expired or invalid'},401);
+    if(p.sub!=='vault-upload-v1')return json({error:'Use multipart endpoint'},409);
+    if(await env.IMAGE_BUCKET.head(uploadRoot(p)+'cancelled'))return json({error:'Upload cancelled'},410);
+    if((await env.IMAGE_BUCKET.list({prefix:uploadRoot(p)+'part-',limit:1})).objects.length)return json({error:'Use resumable upload endpoint'},409);
+    if(request.headers.get('content-type')!==p.mime||Number(request.headers.get('content-length'))!==p.size)return json({error:'Upload metadata mismatch'},400);
+    if(await getObjectKey(env.IMAGE_BUCKET,p.owner,p.id))return json({error:'Upload already completed'},409);
+    if(p.album&&!(await env.IMAGE_BUCKET.head(albumKey(p.owner,p.album))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const duplicate=await findDuplicate(env.IMAGE_BUCKET,p.owner,p.name,p.id);
+    if(duplicate)return duplicateResult(duplicate);
+    const result=await storeImage(request,env,p.owner,p.id,{name:p.name,provider:'manual',createdAt:p.createdAt,expectedSize:p.size});
+    if(!result.ok||!p.album)return result;
+    const saved=await result.json();
+    try{await addMember(env.IMAGE_BUCKET,p.owner,p.album,p.id,saved.key);}
+    catch{return json({...saved,warning:'บันทึกไฟล์แล้ว แต่เพิ่มเข้าอัลบั้มไม่สำเร็จ'},201);}
+    return json(saved,201);
+  }
   if (!(await verifySession(request, env))) return json({ error: 'ต้องเข้าสู่ระบบก่อน' }, 401);
   const owner = await viewerOwner(env);
+  if(url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/'))return handleProjects(request,env,url,owner);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
+  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.15',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true,thumbnails:thumbnailsEnabled(env)}});
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
-    return json({usedBytes,limitBytes:STORAGE_LIMIT,freeBytes:FREE_STORAGE,reserveBytes:FREE_STORAGE-STORAGE_LIMIT,remainingBytes:Math.max(0,STORAGE_LIMIT-usedBytes)});
+    return json(storageInfo(env,usedBytes));
   }
   if (url.pathname === '/api/albums' || url.pathname.startsWith('/api/albums/')) return handleAlbums(request,env,url,owner);
+  if(url.pathname==='/api/download-tickets'&&request.method==='POST'){
+    if(Number(request.headers.get('content-length')||0)>8192)return json({error:'Invalid batch'},413);
+    const raw=await request.text();if(raw.length>8192)return json({error:'Invalid batch'},413);
+    let body;try{body=JSON.parse(raw);}catch{return json({error:'Invalid batch'},400);}
+    const ids=body?.ids;
+    if(!Array.isArray(ids)||ids.length<1||ids.length>100||ids.some(id=>typeof id!=='string'||!ID_RE.test(id)))return json({error:'Invalid IDs'},400);
+    const tickets=[],secret=await sessionSecret(env),exp=Math.floor(Date.now()/1000)+OFFLINE_TTL;
+    for(const id of new Set(ids)){
+      const key=await getObjectKey(env.IMAGE_BUCKET,owner,id),object=key&&await env.IMAGE_BUCKET.head(key);
+      if(!object||!Number.isSafeInteger(object.size)||object.size<1||object.size>OFFLINE_MAX||!object.httpEtag)continue;
+      const p={sub:'vault-offline-v1',owner,id,key,size:object.size,etag:object.httpEtag,exp};
+      tickets.push({id,size:p.size,etag:p.etag,exp,ticket:await signSession(secret,p)});
+    }
+    return json({tickets});
+  }
+  if(url.pathname==='/api/upload-tickets'&&request.method==='POST'){
+    if(Number(request.headers.get('content-length')||0)>32768)return json({error:'Invalid batch'},413);
+    const raw=await request.text();if(raw.length>32768)return json({error:'Invalid batch'},413);
+    let body;try{body=JSON.parse(raw);}catch{return json({error:'Invalid batch'},400);}
+    const album=body?.album||'',files=body?.files;
+    if(!Array.isArray(files)||!files.length||files.length>30)return json({error:'เลือกได้สูงสุด 30 ไฟล์ต่อชุด'},400);
+    if(album&&(!ID_RE.test(album)||!(await env.IMAGE_BUCKET.head(albumKey(owner,album)))))return json({error:'ไม่พบอัลบั้ม'},404);
+    const entries=[],modern=body?.protocol===2,max=modern?maxMultipartForBudget(storageLimit(env)):MAX_VIDEO_BYTES;
+    for(const f of files){
+      const name=renamedName(f?.name,f?.mime);
+      if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>max)return json({error:modern?'ขนาดไฟล์เกินโควตาคลังหรือข้อจำกัด Multipart หรือชนิดไฟล์ไม่รองรับ':'ขนาดไฟล์เกิน 50 MiB หรือชนิดไฟล์ไม่รองรับ'},400);
+      entries.push({sub:modern?'vault-upload-v2':'vault-upload-v1',owner,id:crypto.randomUUID(),name,mime:f.mime,size:f.size,album,createdAt:Date.now(),exp:Math.floor(Date.now()/1000)+(modern?MULTIPART_TTL:7200)});
+    }
+    return json({tickets:await Promise.all(entries.map(async p=>({id:p.id,name:p.name,createdAt:p.createdAt,ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
+  }
+  if(url.pathname==='/api/upload-check'&&request.method==='GET'){
+    const mime=url.searchParams.get('mime'),raw=url.searchParams.get('name')||'';
+    if(!MEDIA_TYPES.has(mime)||!raw||raw.length>1024)return json({error:'Invalid filename'},400);
+    const name=renamedName(raw,mime)||safeText(raw,180);
+    const duplicate=await findDuplicate(env.IMAGE_BUCKET,owner,name);
+    return duplicate?duplicateResult(duplicate):json({duplicate:false});
+  }
   if (url.pathname === '/api/images' && request.method === 'POST') {
     const album = url.searchParams.get('album');
     if (album && (!ID_RE.test(album) || !(await env.IMAGE_BUCKET.head(albumKey(owner,album))))) return json({error:'ไม่พบอัลบั้ม'},404);
     const id = crypto.randomUUID();
     let name = '';
     try { name = decodeURIComponent(request.headers.get('x-image-name') || ''); } catch { return json({error:'ชื่อไฟล์ไม่ถูกต้อง'},400); }
+    const mime=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+    name=renamedName(name,mime)||safeText(name,180);
+    if(name&&MEDIA_TYPES.has(mime)){
+      const duplicate=await findDuplicate(env.IMAGE_BUCKET,owner,name);
+      if(duplicate)return duplicateResult(duplicate);
+    }
     const result = await storeImage(request,env,owner,id,{name,provider:'manual',createdAt:Date.now()});
     if (!result.ok || !album) return result;
     const saved = await result.json();
@@ -411,14 +947,33 @@ async function handleViewer(request, env, url) {
   }
   const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/(file|thumbnail))?$/i.exec(url.pathname);
   if (media) {
-    const [, id, variant] = media;
-    if (variant === 'thumbnail') {
-      if (request.method !== 'GET') return json({error:'Method not allowed'}, 405);
-      return readThumbnail(env, await getObjectKey(env.IMAGE_BUCKET, owner, id));
+    const [, id] = media;
+    if(!ID_RE.test(id))return json({error:'Not found'},404);
+    if(media[2]==='thumbnail'){
+      if(request.method!=='GET')return json({error:'Method not allowed'},405);
+      return readThumbnail(env,await getObjectKey(env.IMAGE_BUCKET,owner,id));
+    }
+    if(request.method==='PATCH'&&url.pathname==='/api/images/'+id){
+      const key=await getObjectKey(env.IMAGE_BUCKET,owner,id);
+      const object=key&&await env.IMAGE_BUCKET.get(key);
+      if(!object)return json({error:'ไม่พบไฟล์'},404);
+      const raw=await request.text();if(raw.length>4096)return json({error:'Invalid name'},413);
+      let body;try{body=JSON.parse(raw);}catch{return json({error:'Invalid name'},400);}
+      const name=renamedName(body?.name,object.customMetadata?.mime||object.httpMetadata?.contentType);
+      if(!name)return json({error:'ชื่อไฟล์ไม่ถูกต้อง (สูงสุด 180 ตัวอักษร)'},400);
+      if(object.customMetadata?.multipart==='1'){
+        await env.IMAGE_BUCKET.put(indexKey(owner,id),JSON.stringify({key,mime:object.customMetadata.mime,sizeBytes:object.size}),{httpMetadata:{contentType:'application/json'},customMetadata:{displayName:name}});
+        try{await object.body?.cancel();}catch{}
+        return json({...itemFromObject(object),name});
+      }
+      const bytes=await new Response(object.body).arrayBuffer();
+      await env.IMAGE_BUCKET.put(key,bytes,{httpMetadata:object.httpMetadata,customMetadata:{...object.customMetadata,name},sha256:await crypto.subtle.digest('SHA-256',bytes)});
+      return json({...itemFromObject(object),name});
     }
     if (request.method === 'GET') {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
-      return readMedia(env.IMAGE_BUCKET,key,request,url.searchParams.get('download') === '1');
+      const index=await env.IMAGE_BUCKET.head(indexKey(owner,id));
+      return readMedia(env.IMAGE_BUCKET,key,request,url.searchParams.get('download') === '1',index?.customMetadata?.displayName||'');
     }
     if (request.method === 'DELETE') {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
@@ -434,10 +989,12 @@ class QuotaExceeded extends Error {}
 async function bucketUsage(bucket) {
   let total=0,cursor;
   do {
-    const page=await bucket.list({limit:1000,...(cursor?{cursor}:{})});
+    const page=await bucket.list({limit:1000,include:['customMetadata'],...(cursor?{cursor}:{})});
     for(const object of page.objects) {
       if(!Number.isSafeInteger(object.size)||object.size<0)throw Error('Invalid R2 size');
       total+=object.size;
+      if(object.key.startsWith('pending-uploads/')&&object.key.endsWith('/multipart.json')){const reserve=Number(object.customMetadata?.reservedBytes||0);if(!Number.isSafeInteger(reserve)||reserve<0)throw Error('Invalid reservation');total+=reserve;}
+      if(!Number.isSafeInteger(total))throw Error('Invalid total R2 usage');
     }
     if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid R2 cursor');
     cursor=page.truncated?page.cursor:null;
@@ -502,20 +1059,42 @@ export class VaultQuota {
   async handle(request){
     const raw=this.env.IMAGE_BUCKET;
     if(!raw)return json({error:'R2 bucket binding is missing'},503);
+    if(new URL(request.url).hostname==='vault-cleanup.internal'){
+      this.report=null;
+      let cursor;const now=Math.floor(Date.now()/1000);
+      do{const page=await raw.list({prefix:'pending-uploads/',limit:1000,...(cursor?{cursor}:{})});
+        const expired=page.objects.filter(o=>Number(o.key.split('/')[1])<=now).map(o=>o.key);
+        const deletable=[];
+        for(const key of expired){
+          if(key.endsWith('/multipart.json')){
+            const o=await raw.get(key);if(o){const row=await o.json();
+              if(row.status==='active'&&row.uploadId){
+                try{if(!(await raw.head(row.key)))await raw.resumeMultipartUpload(row.key,row.uploadId).abort();}
+                catch{continue;} // keep reservation until abort is confirmed
+              }
+            }
+          }
+          deletable.push(key);
+        }
+        if(deletable.length)await raw.delete(deletable);cursor=page.truncated?page.cursor:null;
+      }while(cursor);
+      return json({ok:true});
+    }
     let used;
-    // All writes are serialized here. Never reuse a display estimate to approve growth.
-    const reporting = request.method === 'GET';
-    if (!reporting) this.report = null;
-    const storageUsage = async () => {
-      if (used !== undefined) return used;
-      if (reporting && this.report?.until > Date.now()) return this.report.bytes;
-      used = await bucketUsage(raw);
-      if (reporting) this.report = {bytes:used, until:Date.now() + 60_000};
-      return used;
+    const url=new URL(request.url);
+    const reporting=request.method==='GET'&&['/api/storage','/internal/v1/storage'].includes(url.pathname);
+    if(!reporting)this.report=null;
+    // Display-only estimate, never used to approve or reserve a write.
+    const freshUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
+    const storageUsage=async()=>{
+      if(reporting&&this.report?.until>Date.now())return this.report.bytes;
+      const bytes=await freshUsage();
+      if(reporting)this.report={bytes,until:Date.now()+60_000};
+      return bytes;
     };
     const checkQuota=async bytes=>{
       if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('Invalid write size');
-      if((await storageUsage())+bytes>STORAGE_LIMIT)throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอ (จำกัด 9.99 GB)');
+      if(bytes>storageLimit(this.env)-(await freshUsage()))throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอสำหรับการอัปโหลด');
     };
     const bucket={
       get:(...args)=>raw.get(...args),head:(...args)=>raw.head(...args),list:(...args)=>raw.list(...args),
@@ -529,8 +1108,7 @@ export class VaultQuota {
         used+=delta;return result;
       }
     };
-    const env={...this.env,IMAGE_BUCKET:bucket,checkQuota,storageUsage};
-    const url=new URL(request.url);
+    const env={...this.env,IMAGE_BUCKET:bucket,rawMultipartBucket:raw,checkQuota,storageUsage};
     try {
       if(url.pathname.startsWith('/internal/'))return await handleInternal(request,env,url);
       if(url.pathname.startsWith('/api/'))return await handleViewer(request,env,url);
@@ -544,17 +1122,21 @@ export class VaultQuota {
 function isQuotaRoute(request,url) {
   if((url.pathname==='/api/storage'||url.pathname==='/internal/v1/storage')&&request.method==='GET')return true;
   if(['GET','HEAD'].includes(request.method))return false;
-  if(url.pathname==='/api/login'||url.pathname==='/api/logout')return false;
+  if(url.pathname==='/api/login'||url.pathname==='/api/logout'||url.pathname==='/api/download-tickets')return false;
   return url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/');
 }
 export default {
+  async scheduled(event,env,ctx){
+    ctx.waitUntil(env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(new Request('https://vault-cleanup.internal/expire',{method:'POST'})));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
+      if(url.hostname==='vault-cleanup.internal')return json({error:'Forbidden'},403);
       if((url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/'))&&url.protocol!=='https:')return json({error:'HTTPS required'},403);
       if(url.pathname.startsWith('/api/')&&(request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)))return json({error:'Forbidden'},403);
       if(isQuotaRoute(request,url)){
-        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):await verifySession(request,env);
+        const authorized=url.pathname.startsWith('/internal/')?serviceAuthorized(request,env):['/api/background-upload','/api/background-upload-chunks'].includes(url.pathname)?!!(await uploadTicket(request,env)):await verifySession(request,env);
         if(!authorized)return json({error:'Unauthorized'},401);
         if(!env.VAULT_QUOTA)return json({error:'Storage quota binding is missing; writes disabled'},503);
         return await env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(request);

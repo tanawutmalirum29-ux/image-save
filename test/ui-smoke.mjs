@@ -1,0 +1,341 @@
+// Optional browser checks: node test/ui-smoke.mjs
+// Requires Playwright + Chromium (or UI_CHROME_PATH=/usr/bin/google-chrome).
+// UI_CHROME_ARGS optionally supplies an array of extra launch flags as JSON.
+// UI_SMOKE_ARTIFACTS controls the screenshot directory outside the source tree.
+// All HTTP APIs and Android bridges are fixtures;
+// VaultOffline, its encryption, IndexedDB, and the application UI are real.
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve, extname } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const require = createRequire(import.meta.url);
+let playwright;
+try { playwright = require('playwright'); }
+catch (error) {
+  if (!process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES) throw error;
+  playwright = createRequire(join(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES, 'fixture.cjs'))('playwright');
+}
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const publicDir = join(root, 'public');
+const artifacts = process.env.UI_SMOKE_ARTIFACTS || await mkdtemp(join(tmpdir(), 'image-vault-ui-'));
+await mkdir(artifacts, { recursive: true });
+const png = await readFile(join(publicDir, 'icon-192.png'));
+// Six-second synthetic blue VP8 frame sequence, generated with FFmpeg; no external media.
+const webm=Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAOrEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggOV7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAt3AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI+Zh++ZtzuGmcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QT3kNV4JCwgWC6gUCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WI+Zh++ZtzuGlnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA2LjAwMDAwMDAwMAAfQ7Z1QbPngQCjxoEAAIDwAwCdASpgAEAAAEcIhYWIhYSIAgICdaoD+AIGwSzT6hw4cOHDhw4ZAP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjloEBTQDRAQABEBAAGAAYWC/0AAiFKACjloECmwDRAQABEBAAGAAYWC/0AAiFKACjloED6ADRAQABEBAAGAAYWC/0AAiFKACjloEFNQDRAQABEBAAGAAYWC/0AAiFKACjloEGgwDRAQABEBAAGAAYWC/0AAiFKACjloEH0ADRAQABEBAAGAAYWC/0AAiFKACjloEJHQDRAQABEBAUYABhYL/QACIUoACjloEKawDRAQABEBAAGAAYWC/0AAiFKACjloELuADRAQABEBAAGAAYWC/0AAiFKACjloENBQDRAQABEBAAGAAYWC/0AAiFKACjloEOUwDRAQABEBAAGAAYWC/0AAiFKACjloEPoADRAQABEBAAGAAYWC/0AAiFKACjloEQ7QDRAQABEBAAGAAYWC/0AAiFKACjloESOwDRAQABEBAAGAAYWC/0AAiFKACjloETiADRAQABEBAAGAAYWC/0AAiFKAAfQ7Z1tOeCFNWjloEAAADRAQABEBAAGAAYWC/0AAiFKACjloEBTgDRAQABEBAAGAAYWC/0AAiFKAAcU7trkbuPs4EAt4r3gQHxggGj8IED','base64');
+const password = 'fixture-password-only';
+const items = Array.from({ length: 75 }, (_, n) => {
+  const i = 75 - n;
+  return { id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `image-${String(i).padStart(3, '0')}.png`, mime: 'image/png', sizeBytes: png.length, createdAt: 1700000000000 + i * 60000, archivedAt: 1700000000000 + i * 60000 };
+});
+const requests = [];
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  const scenario = /(?:^|;\s*)smoke_scenario=([^;]+)/.exec(request.headers.cookie || '')?.[1] || 'current';
+  const json = (status, value) => { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      requests.push({ scenario, path: url.pathname, search: url.search, method: request.method });
+      let raw = '';
+      for await (const part of request) raw += part;
+      const body = raw ? JSON.parse(raw) : {};
+      if (url.pathname === '/api/login') return json(body.password === password ? 200 : 401, { ok: body.password === password });
+      if (url.pathname === '/api/logout') return json(200, { ok: true });
+      if (url.pathname === '/api/capabilities') return ['current','video'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
+      if (url.pathname === '/api/images') { const start = Number(url.searchParams.get('cursor') || 0); return json(200, { items: (scenario==='video'?items.map((item,i)=>i===0?{...item,name:'test-video.webm',mime:'video/webm',sizeBytes:webm.length}:item):items).slice(start,start + 40), cursor: start + 40 < items.length ? String(start + 40) : null }); }
+      if (url.pathname === '/api/albums') return json(200, { items: [], cursor: null });
+      if (url.pathname === '/api/storage') return json(200, { usedBytes: png.length * items.length, limitBytes: 9990000000, remainingBytes: 9990000000 - png.length * items.length, reserveBytes: 0, maxUploadBytes: 9990000000 - png.length * items.length });
+      if (url.pathname === '/api/download-tickets') {
+        if (scenario === 'unsupported') return json(404, { error: 'Not found' });
+        if (!body.ids?.length) return json(400, { error: 'Invalid IDs' });
+        return json(200, { tickets: body.ids.map(id => { const item = items.find(item => item.id === id); return { id, size: item.sizeBytes, etag: '"fixture-etag"', exp: Math.floor(Date.now() / 1000) + 3600, ticket: 'fixture-ticket-never-used-on-network' }; }) });
+      }
+      if (url.pathname === '/api/upload-tickets') return json(200, { tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2 })) });
+      if (/^\/api\/images\/[a-f0-9-]+\/file$/.test(url.pathname)) {
+        if(scenario==='video'&&url.pathname.includes(items[0].id)){response.writeHead(200,{'content-type':'video/webm','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;}
+        const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '');
+        if (range) {
+          const start = Number(range[1]), end = Number(range[2]);
+          if (start > end || end >= png.length) return json(416, { error: 'Invalid range' });
+          const bytes = png.subarray(start, end + 1);
+          response.writeHead(206, { 'content-type': 'image/png', 'etag': '"fixture-etag"', 'content-range': `bytes ${start}-${end}/${png.length}`, 'content-length': bytes.length, 'cache-control': 'no-store' }); response.end(bytes); return;
+        }
+        response.writeHead(200, { 'content-type': 'image/png', 'etag': '"fixture-etag"', 'content-length': png.length, 'cache-control': 'no-store' }); response.end(png); return;
+      }
+      return json(404, { error: 'Unhandled fixture endpoint' });
+    }
+    const path = resolve(publicDir, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
+    if (!path.startsWith(publicDir + '/')) return json(403, { error: 'Forbidden' });
+    const content = await readFile(path);
+    response.writeHead(200, { 'content-type': mime[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store' }); response.end(content);
+  } catch (error) { json(500, { error: error.message }); }
+});
+const extraArgs = JSON.parse(process.env.UI_CHROME_ARGS || '[]');
+assert.ok(Array.isArray(extraArgs) && extraArgs.every(value => typeof value === 'string'), 'UI_CHROME_ARGS must be a JSON array of strings');
+const browser = await playwright.chromium.launch({ headless: true, ...(process.env.UI_CHROME_PATH ? { executablePath: process.env.UI_CHROME_PATH } : {}), args: ['--no-sandbox', ...extraArgs] });
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+const results = [];
+
+async function fixture(width = 393, scenario = 'current') {
+  const context = await browser.newContext({ viewport: { width, height: width > 650 ? 900 : 780 }, serviceWorkers: 'block', userAgent: 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/145.0.0.0 Mobile Safari/537.36 ImageVaultAndroid/3', locale: 'th-TH' });
+  await context.addCookies([{ name: 'smoke_scenario', value: scenario, url: origin }]);
+  await context.addInitScript(() => {
+    const state = window.__nativeFixture = { started: 0, running: false, paused: false, jobs: [], uploadCalls: 0 };
+    const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
+    window.VaultNetwork = bridge(() => ({ ok: true, wifi: true, limiter: true, uploading: false, uploadRate: 0 }));
+    state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
+    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
+    window.VaultDownload = bridge(request => {
+      if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
+      if (request.op === 'pause') { state.paused = request.paused; return { ok: true }; }
+      if (request.op === 'clear') { state.running = false; state.jobs = []; return { ok: true }; }
+      if (request.op === 'status') return { ok: true, running: state.running, paused: state.paused, jobs: (request.jobs || []).map(job => ({ jobId: job.jobId, offset: job.start, active: state.running, state: state.running ? 'กำลังดาวน์โหลด' : 'รอคิว', speed: 0 })) };
+      return { ok: true };
+    });
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  await page.locator('#password').fill(password);
+  await page.locator('#loginButton').click();
+  await page.waitForFunction(() => !document.getElementById('appView').classList.contains('hidden') && document.getElementById('galleryTotal').textContent.includes('75') && window.VaultOffline.ready(), null, { timeout: 15000 });
+  return { context, page, errors };
+}
+
+async function visibleAndHit(locator, label) {
+  await locator.waitFor({ state: 'visible' });
+  const geometry = await locator.evaluate(element => {
+    const r = element.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width, height: r.height, viewportWidth: innerWidth, viewportHeight: innerHeight, hit: element.contains(document.elementFromPoint(x, y)) };
+  });
+  assert.ok(geometry.x >= -1 && geometry.y >= -1 && geometry.right <= geometry.viewportWidth + 1 && geometry.bottom <= geometry.viewportHeight + 1 && geometry.hit, `${label} must be fully visible and tappable: ${JSON.stringify(geometry)}`);
+  return geometry;
+}
+
+async function check(name, callback) {
+  try { const detail = await callback(); results.push({ name, ok: true, ...detail }); console.log(`PASS ${name}`); }
+  catch (error) { results.push({ name, ok: false, error: error.stack }); console.error(`FAIL ${name}: ${error.message}`); }
+}
+
+try {
+  for (const width of [320, 360, 393, 1280]) await check(`settings-visible-${width}`, async () => {
+    const { context, page, errors } = await fixture(width);
+    try {
+      assert.equal(await page.locator('#offlineSettings').evaluate(element => Boolean(element.closest('details'))), false, 'Settings must be directly accessible without opening a menu');
+      await visibleAndHit(page.locator('#offlineSettings'), 'Settings button');
+      assert.match(await page.locator('#offlineSettings').innerText(), /ตั้งค่า/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Gallery must not overflow horizontally');
+      await page.screenshot({ path: join(artifacts, `gallery-${width}.png`) });
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await visibleAndHit(page.locator('#offlineSettings'), 'Settings button while gallery is scrolled');
+      await page.locator('#offlineSettings').click();
+      await page.locator('#offlineSettingsDialog[open]').waitFor();
+      await page.waitForFunction(() => !document.getElementById('saveOfflineSettings').disabled && document.getElementById('mobileDown').value !== '');
+      const close = page.locator('.settings-header [data-close="offlineSettingsDialog"]');
+      await visibleAndHit(close, 'Settings close button');
+      await visibleAndHit(page.locator('#saveOfflineSettings'), 'Settings save button');
+      await page.screenshot({ path: join(artifacts, `settings-${width}.png`) });
+      await page.locator('.settings-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await visibleAndHit(close, 'Settings close button after scrolling');
+      await visibleAndHit(page.locator('#saveOfflineSettings'), 'Settings save button after scrolling');
+      await page.screenshot({ path: join(artifacts, `settings-bottom-${width}.png`) });
+      await close.click();
+      assert.equal(await page.locator('#offlineSettingsDialog').evaluate(element => element.open), false);
+      assert.deepEqual(errors, []);
+      return { width };
+    } catch (error) { await page.screenshot({ path: join(artifacts, `failure-${width}.png`) }).catch(() => {}); throw error; }
+    finally { await context.close(); }
+  });
+
+  await check('settings-save-reopen-and-reload', async () => {
+    const { context, page, errors } = await fixture();
+    try {
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(() => !document.getElementById('saveOfflineSettings').disabled && document.getElementById('mobileDown').value !== '');
+      await page.locator('#prefAuto').check();
+      await page.locator('#prefKeepUpload').uncheck();
+      await page.locator('[name=offlineNetwork][value=all]').check();
+      for (const [id, value] of Object.entries({ mobileDown: '45', mobileUp: '17', wifiDown: '250', wifiUp: '75' })) await page.locator('#' + id).fill(value);
+      await page.locator('#saveOfflineSettings').click();
+      await page.waitForFunction(() => !document.getElementById('offlineSettingsDialog').open);
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(() => document.getElementById('mobileDown').value === '45');
+      assert.equal(await page.locator('#prefAuto').isChecked(), true);
+      assert.equal(await page.locator('#prefKeepUpload').isChecked(), false);
+      assert.equal(await page.locator('[name=offlineNetwork][value=all]').isChecked(), true);
+      for (const [id, value] of Object.entries({ mobileDown: '45', mobileUp: '17', wifiDown: '250', wifiUp: '75' })) assert.equal(await page.locator('#' + id).inputValue(), value);
+      const saved = await page.evaluate(() => window.VaultOffline.settings());
+      assert.deepEqual(Object.fromEntries(['auto', 'keepUpload', 'network', 'mobileDown', 'mobileUp', 'wifiDown', 'wifiUp'].map(key => [key, saved[key]])), { auto: true, keepUpload: false, network: 'all', mobileDown: 45, mobileUp: 17, wifiDown: 250, wifiUp: 75 });
+      await page.locator('.settings-header [data-close="offlineSettingsDialog"]').click();
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('#password').fill(password);
+      await page.locator('#loginButton').click();
+      await page.waitForFunction(() => window.VaultOffline.ready() && !document.getElementById('appView').classList.contains('hidden'));
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(() => document.getElementById('mobileDown').value === '45');
+      assert.equal(await page.locator('#prefAuto').isChecked(), true);
+      assert.equal(await page.locator('[name=offlineNetwork][value=all]').isChecked(), true);
+      assert.deepEqual(errors, []);
+      return { storage: 'Real encrypted VaultOffline and IndexedDB' };
+    } finally { await context.close(); }
+  });
+
+  await check('settings-read-error-visible', async () => {
+    const { context, page } = await fixture();
+    try {
+      await page.evaluate(() => { window.VaultOffline.settings = async () => { throw new Error('จำลองอ่านการตั้งค่าไม่สำเร็จ'); }; });
+      await page.locator('#offlineSettings').click();
+      await page.locator('#offlineSettingsDialog[open]').waitFor({ timeout: 3000 });
+      await page.waitForFunction(() => document.getElementById('offlineSettingsStatus').textContent.includes('จำลองอ่านการตั้งค่าไม่สำเร็จ'));
+      await visibleAndHit(page.locator('#offlineSettingsStatus'), 'Visible settings load error');
+      assert.equal(await page.locator('#saveOfflineSettings').isDisabled(), true, 'Failed read must not allow overwriting settings with defaults');
+      await page.screenshot({ path: join(artifacts, 'settings-error.png') });
+    } finally { await context.close(); }
+  });
+
+  await check('sorting-includes-all-api-pages', async () => {
+    const { context, page, errors } = await fixture();
+    try {
+      assert.equal(await page.locator('#grid .photo').count(), 60);
+      await page.locator('#openSort').click();
+      await page.locator('#sortOptions button').filter({ hasText: 'ชื่อ A → Z / ก → ฮ' }).click();
+      await page.waitForFunction(() => document.querySelector('#grid .photo-name')?.textContent === 'image-001.png');
+      assert.equal(await page.locator('#grid .photo-name').nth(59).innerText(), 'image-060.png');
+      await page.locator('#more').click();
+      assert.equal(await page.locator('#grid .photo').count(), 75);
+      assert.equal(await page.locator('#grid .photo-name').last().innerText(), 'image-075.png');
+      assert.ok(requests.some(request => request.path === '/api/images' && request.search.includes('cursor=40')));
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  for(const width of [320,360,393,1280]) await check('compact-gallery-'+width,async()=>{
+    const {context,page,errors}=await fixture(width);
+    try{
+      assert.equal(await page.locator('#quickOfflineSettings').count(),0);
+      assert.equal(await page.locator('#openProjects').count(),1);
+      assert.equal(await page.locator('.offline-badge:visible').count(),0);
+      const bounds=async()=>page.locator('#openSort,[data-gallery-type]').evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height];}));
+      const initial=await bounds();assert.ok(Math.abs(initial[0][1]-initial[1][1])<5);
+      for(const type of ['image','video','all']){await page.locator('[data-gallery-type="'+type+'"]').click();assert.deepEqual(await bounds(),initial);assert.equal(await page.locator('[data-gallery-type="'+type+'"]').getAttribute('aria-pressed'),'true');}
+      await page.locator('#openSort').click();await page.locator('#sortOptions button').filter({hasText:'ขนาดใหญ่ → เล็ก'}).click();assert.deepEqual(await bounds(),initial);
+      assert.equal(await page.locator('#sortShort').innerText(),'ใหญ่สุด');
+      assert.deepEqual(errors,[]);
+      await page.screenshot({path:join(artifacts,'compact-'+width+'.png')});
+    }finally{await context.close();}
+  });
+  await check('app-owned-settings-select',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      await page.locator('#mobilePresetChoice').click();await page.locator('#choiceDialog[open]').waitFor();
+      await page.locator('#choiceOptions button').filter({hasText:'สมดุล'}).click();
+      assert.equal(await page.locator('#mobileDown').inputValue(),'50');assert.equal(await page.locator('#mobileUp').inputValue(),'25');assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('video-cover-playback-and-fullscreen',async()=>{
+    const {context,page,errors}=await fixture(393,'video');
+    try{
+      await page.locator('[data-gallery-type="video"]').click();
+      assert.equal(await page.locator('#grid .photo.video').count(),1);
+      assert.equal(await page.locator('.video-tile svg').count(),0);
+      await page.locator('#grid .photo.video').click();
+      await page.waitForFunction(()=>document.getElementById('viewerVideo').duration>0);
+      await page.locator('#videoPlay').click();
+      await page.waitForFunction(()=>!document.getElementById('viewerVideo').paused);
+      await page.locator('#videoFullscreen').click();
+      await page.waitForFunction(()=>document.getElementById('viewer').classList.contains('media-fullscreen'));
+      assert.equal(await page.locator('.viewer-top').isVisible(),false);
+      assert.equal(await page.locator('.viewer-footer').isVisible(),false);
+      await page.screenshot({path:join(artifacts,'fullscreen-video.png')});
+      await page.waitForFunction(()=>document.getElementById('videoStage').classList.contains('controls-hidden'),null,{timeout:5000});
+      await page.evaluate(()=>window.vaultExitMediaFullscreen());
+      await page.waitForFunction(()=>!document.getElementById('viewer').classList.contains('media-fullscreen'));
+      assert.equal(await page.locator('.viewer-top').isVisible(),true);
+      await page.locator('#closeViewer').click();
+      await page.waitForFunction(()=>!document.getElementById('viewerVideo').hasAttribute('src'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('app-owned-queue-pause-resume-confirm-remove',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.locator('#toggleUpload').click();
+      await page.locator('#uploadQueue').click();
+      await page.locator('#queueRows button').filter({hasText:'พัก'}).click();
+      await page.locator('#queueRows button').filter({hasText:'ทำต่อ'}).click();
+      await page.locator('#queueRows button').filter({hasText:'ลบจากคิว'}).click();
+      await page.locator('#confirmDialog[open]').waitFor();
+      await page.locator('#confirmDialog [data-close="confirmDialog"]').click();
+      await page.waitForFunction(()=>!document.getElementById('confirmDialog').open);
+      await page.locator('#queueRows button').filter({hasText:'ลบจากคิว'}).click();
+      await page.locator('#confirmAccept').click();
+      await page.waitForFunction(()=>document.getElementById('queueRows').textContent.includes('ไม่มีงานอัปโหลด'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('full-offline-check-only',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      const item=items[0];await page.evaluate(async item=>{const response=await fetch('/api/images/'+item.id+'/file');await window.VaultOffline.save(item,await response.blob());},item);
+      await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      await page.locator('#showOfflineFiles').click();
+      await page.waitForFunction(()=>document.querySelector('.offline-badge[data-ready=true]'));
+      assert.equal(await page.locator('.offline-badge:visible').count(),1);assert.equal(await page.locator('.offline-badge:visible').innerText(),'✓');assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('native-upload-error-is-shown', async () => {
+    const { context, page, errors } = await fixture();
+    try {
+      await page.locator('#toggleUpload').click();
+      await page.locator('#files').setInputFiles({ name: 'fixture-upload.png', mimeType: 'image/png', buffer: png });
+      assert.equal(await page.locator('#backgroundUpload').isVisible(), true);
+      assert.equal(await page.locator('#backgroundUpload').isEnabled(), true);
+      await page.locator('#backgroundUpload').click();
+      await page.waitForFunction(() => document.getElementById('uploadStatus').textContent.includes('จำลองคิว Android ไม่พร้อม'));
+      assert.equal(await page.locator('#uploadPanel').evaluate(element => element.open), true);
+      assert.equal(await page.locator('#backgroundUpload').isEnabled(), true);
+      assert.equal(await page.evaluate(() => window.__nativeFixture.uploadCalls), 1);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  for (const scenario of ['current', 'legacy', 'unsupported']) await check(`backend-capability-${scenario}`, async () => {
+    const { context, page, errors } = await fixture(393, scenario);
+    try {
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(() => !document.getElementById('saveOfflineSettings').disabled && document.getElementById('serverCompatibilityStatus').textContent.length > 0, null, { timeout: 5000 });
+      const status = page.locator('#serverCompatibilityStatus');
+      const ready = await status.getAttribute('data-state');
+      assert.equal(ready, scenario === 'unsupported' ? 'warning' : 'ready', `Capability status text: ${await status.innerText()}`);
+      assert.equal(await status.isVisible(), true, 'Server capability status must be visible in settings');
+      await page.locator('#prefAuto').check();
+      await page.locator('#saveOfflineSettings').click();
+      await page.waitForFunction(() => !document.getElementById('offlineSettingsDialog').open);
+      if (scenario === 'unsupported') {
+        await page.waitForFunction(async () => (await window.VaultOffline.list()).length > 0, null, { timeout: 15000 });
+        assert.equal(await page.evaluate(() => window.__nativeFixture.started), 0, 'An unsupported backend must not start Android downloads');
+      } else {
+        await page.waitForFunction(() => window.__nativeFixture.started === 1, null, { timeout: 10000 });
+        assert.equal(await page.evaluate(() => window.__nativeFixture.jobs.length), 75, 'All eligible files should be handed to Android from the complete catalog');
+        assert.equal(await page.evaluate(() => window.__nativeFixture.jobs.every(job => job.ticket && job.secret && job.jobId && job.total > 0)), true);
+      }
+      assert.deepEqual(errors, []);
+      return { status: await status.innerText() };
+    } finally { await context.close(); }
+  });
+} finally {
+  await browser.close();
+  await new Promise(resolve => server.close(resolve));
+}
+const report = { results, passed: results.filter(result => result.ok).length, total: results.length, artifacts };
+await writeFile(join(artifacts, 'results.json'), JSON.stringify(report, null, 2) + '\n');
+console.log(JSON.stringify(report, null, 2));
+if (results.some(result => !result.ok)) process.exitCode = 1;

@@ -4,7 +4,7 @@ import worker, { VaultQuota, VaultAuth } from '../src/index.js';
 
 function fakeBucket() {
   const values = new Map();
-  const meta = new Map();
+  const meta = new Map(), uploads=new Map();
   const object = (key, bytes) => ({
     key, size: bytes.length, uploaded: new Date(Number(meta.get(key)?.createdAt) || Date.now()),
     customMetadata: meta.get(key) || {},
@@ -19,6 +19,15 @@ function fakeBucket() {
       const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : value instanceof Uint8Array ? value : new TextEncoder().encode(String(value));
       values.set(key, bytes);
       meta.set(key, options.customMetadata || {});
+    },
+    async createMultipartUpload(key,options){
+      const uploadId=crypto.randomUUID();uploads.set(uploadId,{key,options,parts:new Map()});return {uploadId};
+    },
+    resumeMultipartUpload(key,uploadId){
+      const row=uploads.get(uploadId);if(!row||row.key!==key)throw Error('Unknown upload');
+      return {async uploadPart(n,bytes){row.parts.set(n,new Uint8Array(bytes));return {partNumber:n,etag:'part-'+n};},
+        async complete(parts){const n=parts.reduce((sum,p)=>sum+row.parts.get(p.partNumber).length,0),bytes=new Uint8Array(n);let off=0;for(const p of parts){const part=row.parts.get(p.partNumber);bytes.set(part,off);off+=part.length;}values.set(key,bytes);meta.set(key,row.options.customMetadata);uploads.delete(uploadId);return object(key,bytes);},
+        async abort(){uploads.delete(uploadId);}};
     },
     async head(key) { const bytes = values.get(key); return bytes ? object(key,bytes) : null; },
     async get(key,opts) { const bytes=values.get(key);if(!bytes)return null;const o=object(key,bytes);if(opts?.range){const {offset,length}=opts.range;o.body=new ReadableStream({start(c){c.enqueue(bytes.slice(offset,offset+length));c.close();}});}return o; },
@@ -120,7 +129,7 @@ test('manual video upload, range playback, private storage and concurrent quota 
   const cookie=login.headers.get('set-cookie').split(';')[0];
   const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
   const bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
-  const upload=()=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':'clip.mp4'});
+  let seq=0;const upload=()=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':seq++===0?'clip.mp4':'clip-'+seq+'.mp4'});
   const saved=await upload();assert.equal(saved.status,201);
   const {id}=await saved.json();
   const path='/api/images/'+id+'/file';
@@ -188,6 +197,265 @@ test('security: optional owner scope, strict bearer and private media',async()=>
   delete e.VAULT_AUTH;
   assert.equal((await worker.fetch(req('/api/login','POST',JSON.stringify({password:e.VAULT_VIEW_PASSWORD})),e)).status,503);
 });
+test('rename preserves media ID, album, bytes and protected download filename',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const album=(await (await call('/api/albums','POST','{"name":"album"}')).json()).id;
+  const up=await call('/api/images?album='+album,'POST',png,{'content-type':'image/png','x-image-name':'old.png'});const {id}=await up.json();const path='/api/images/'+id;
+  assert.equal((await worker.fetch(req(path,'PATCH','{"name":"unauthorized"}'),e)).status,401);
+  assert.equal((await call(path,'PATCH','{"name":"../bad"}')).status,400);
+  assert.equal((await call(path,'PATCH',JSON.stringify({name:'ชื่อใหม่'}))).status,200);
+  assert.equal((await (await call('/api/images')).json()).items[0].name,'ชื่อใหม่.png');
+  assert.equal((await (await call('/api/albums/'+album+'/images')).json()).items[0].name,'ชื่อใหม่.png');
+  const downloaded=await call(path+'/file?download=1');assert.match(downloaded.headers.get('content-disposition'),/filename\*=UTF-8''/);
+  assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()),png);
+});
+test('background ticket is upload-only, scoped, single-object and survives auto-lock',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const bytes=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const issue=await worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({files:[{name:'test.png',mime:'image/png',size:bytes.length}]}),{cookie}),e);
+  assert.equal(issue.status,200);const {tickets:[{ticket}]}=await issue.json();
+  const headers={'content-type':'image/png','content-length':String(bytes.length),'x-vault-upload-ticket':ticket};
+  await worker.fetch(req('/api/logout','POST',null,{cookie}),e);
+  assert.equal((await worker.fetch(req('/api/images','GET',null,headers),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{...headers,'content-length':'1'}),e)).status,400);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,headers),e)).status,201);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,headers),e)).status,409);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{...headers,'x-vault-upload-ticket':ticket+'x'}),e)).status,401);
+});
+
+test('resumable chunks report confirmed offset, reject unauthorized access, finish once and cancel individually',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const bytes=new Uint8Array(1024*1024+24);bytes.set([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);bytes[bytes.length-1]=99;
+  const issue=await worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({files:[{name:'one.png',mime:'image/png',size:bytes.length},{name:'two.png',mime:'image/png',size:bytes.length}]}),{cookie}),e);
+  const {tickets}=await issue.json();
+  const call=(ticket,action,index,body)=>worker.fetch(req('/api/background-upload-chunks?action='+action+(index===undefined?'':'&index='+index),'POST',body??null,{'x-vault-upload-ticket':ticket,'content-length':String(body?.length||0)}),e);
+  const t=tickets[0].ticket,u=tickets[1].ticket;
+  assert.equal((await call('bad','status')).status,401);
+  assert.equal((await (await call(t,'status')).json()).next,0);
+  assert.equal((await call(t,'part',1,bytes.slice(1024*1024))).status,409);
+  assert.equal((await (await call(t,'part',0,bytes.slice(0,1024*1024))).json()).next,1);
+  assert.equal((await (await call(t,'status')).json()).next,1);
+  assert.equal((await (await call(t,'part',0,bytes.slice(0,1024*1024))).json()).next,1);
+  assert.equal((await call(u,'part',0,bytes.slice(0,1024*1024))).status,200);
+  assert.equal((await call(u,'cancel')).status,200);
+  assert.equal((await call(u,'status')).status,410);
+  assert.equal((await worker.fetch(req('/api/background-upload','POST',bytes,{'x-vault-upload-ticket':u,'content-length':String(bytes.length),'content-type':'image/png'}),e)).status,410);
+  assert.equal((await call(t,'finish')).status,409);
+  assert.equal((await call(t,'part',1,bytes.slice(1024*1024))).status,200);
+  const finished=await call(t,'finish');assert.equal(finished.status,201);const item=await finished.json();
+  assert.equal((await (await call(t,'status')).json()).completed,true);
+  assert.equal((await call(t,'cancel')).status,409);
+  const got=await worker.fetch(req('/api/images/'+item.id,'GET',null,{cookie}),e);
+  assert.deepEqual(new Uint8Array(await got.arrayBuffer()),bytes);
+  assert.equal((await (await worker.fetch(req('/api/images','GET',null,{cookie}),e)).json()).items.length,1);
+});
+
+test('multipart v2 accepts GB-sized tickets, reserves quota, resumes, aborts and completes without staging whole file',async()=>{
+  const e=env();const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const issue=async size=>worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({protocol:2,files:[{name:'large.mp4',mime:'video/mp4',size}]}),{cookie}),e);
+  const call=(ticket,action,index,body)=>worker.fetch(req('/api/background-upload-chunks?action='+action+(index===undefined?'':'&index='+index),'POST',body??null,{'x-vault-upload-ticket':ticket,'content-length':String(body?.length||0)}),e);
+  const big=await issue(9_000_000_000);assert.equal(big.status,200);const bt=(await big.json()).tickets[0].ticket;
+  assert.equal((await issue(10_000_000_000)).status,400);
+  assert.equal((await call(bt,'status')).status,200);
+  const another=(await (await issue(2_000_000_000)).json()).tickets[0].ticket;
+  assert.equal((await call(another,'status')).status,507);
+  assert.equal((await call(bt,'cancel')).status,200);
+  assert.equal((await call(bt,'status')).status,410);
+  assert.equal((await call(another,'status')).status,200);
+  assert.equal((await call(another,'cancel')).status,200);
+  const bytes=new Uint8Array(16*1024*1024);bytes.set([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const tail=Uint8Array.from([1,2,3]);const ticket=(await (await issue(bytes.length+tail.length)).json()).tickets[0].ticket;
+  assert.equal((await (await call(ticket,'status')).json()).chunkSize,bytes.length);
+  assert.equal((await (await call(ticket,'part',0,bytes)).json()).next,1);
+  assert.equal((await (await call(ticket,'status')).json()).next,1);
+  assert.equal((await call(ticket,'finish')).status,409);
+  assert.equal((await call(ticket,'part',1,tail)).status,200);
+  const done=await call(ticket,'finish');assert.equal(done.status,201);const {id}=await done.json();
+  assert.equal((await call(ticket,'status')).status,200);
+  assert.equal((await call(ticket,'cancel')).status,409);
+  const rename=await worker.fetch(req('/api/images/'+id,'PATCH',JSON.stringify({name:'renamed'}),{cookie}),e);assert.equal(rename.status,200);
+  assert.equal((await (await worker.fetch(req('/api/images','GET',null,{cookie}),e)).json()).items[0].name,'renamed.mp4');
+  const download=await worker.fetch(req('/api/images/'+id+'/file','GET',null,{cookie,range:'bytes=16777216-16777218'}),e);
+  assert.equal(download.status,206);assert.deepEqual(new Uint8Array(await download.arrayBuffer()),tail);
+  assert.match(download.headers.get('content-disposition'),/renamed.mp4/);
+});
+
+test('dynamic quota preserves default, supports explicit paid capacity and reports real remaining upload budget',async()=>{
+  const e=env();
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const storage=()=>worker.fetch(req('/api/storage','GET',null,{cookie}),e);
+  const issue=size=>worker.fetch(req('/api/upload-tickets','POST',JSON.stringify({protocol:2,files:[{name:'large.mp4',mime:'video/mp4',size}]}),{cookie}),e);
+  const call=(ticket,action)=>worker.fetch(req('/api/background-upload-chunks?action='+action,'POST',null,{'x-vault-upload-ticket':ticket}),e);
+  const defaults=await (await storage()).json();
+  assert.equal(defaults.limitBytes,9_990_000_000);
+  assert.equal(defaults.reserveBytes,10_000_000);
+  assert.ok(defaults.maxUploadBytes>9_989_000_000);
+  assert.ok(defaults.maxUploadBytes<defaults.limitBytes);
+  assert.equal((await issue(defaults.maxUploadBytes)).status,200);
+  assert.equal((await issue(defaults.maxUploadBytes+1)).status,400);
+  assert.equal((await issue(20_000_000_000)).status,400);
+  e.VAULT_STORAGE_LIMIT_BYTES='50000000000';
+  const expanded=await (await storage()).json();
+  assert.equal(expanded.limitBytes,50_000_000_000);
+  assert.equal(expanded.reserveBytes,0);
+  assert.equal(expanded.multipartMaxBytes,16*1024*1024*10_000);
+  assert.ok(expanded.maxUploadBytes>49_000_000_000);
+  const issued=await issue(20_000_000_000);assert.equal(issued.status,200);
+  const ticket=(await issued.json()).tickets[0].ticket;
+  assert.equal((await call(ticket,'status')).status,200);
+  const reserved=await (await storage()).json();
+  assert.ok(reserved.remainingBytes<30_000_000_000);
+  assert.equal(reserved.usedBytes,20_000_000_000+Math.max(128*1024,Math.ceil(20_000_000_000/(16*1024*1024))*128+4096));
+  assert.ok(reserved.maxUploadBytes<reserved.remainingBytes);
+  // A quota change must not prevent cancellation of an already signed upload.
+  e.VAULT_STORAGE_LIMIT_BYTES='9990000000';
+  assert.equal((await call(ticket,'cancel')).status,200);
+  assert.equal((await call(ticket,'status')).status,410);
+  e.VAULT_STORAGE_LIMIT_BYTES='1000000000000';
+  const large=await (await storage()).json();
+  assert.equal(large.maxUploadBytes,large.multipartMaxBytes);
+  assert.equal((await issue(large.multipartMaxBytes)).status,200);
+  assert.equal((await issue(large.multipartMaxBytes+1)).status,400);
+  e.VAULT_STORAGE_LIMIT_BYTES='invalid';
+  assert.equal((await storage()).status,503);
+  assert.equal((await issue(100)).status,503);
+});
+
+test('filename duplicates are skipped before upload, across albums and multipart protocols',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const upload=name=>call('/api/images','POST',bytes,{'content-type':'video/mp4','x-image-name':encodeURIComponent(name)});
+  const first=await upload('clip.mp4');assert.equal(first.status,201);const {id}=await first.json();
+  const before=(await (await call('/api/storage')).json()).usedBytes;
+  const check=name=>call('/api/upload-check?'+new URLSearchParams({name,mime:'video/mp4'}));
+  assert.equal((await (await check('CLIP.mp4')).json()).duplicate,true);
+  assert.equal((await (await check('other.mp4')).json()).duplicate,false);
+  const duplicate=await upload('CLIP.mp4');assert.equal(duplicate.status,200);assert.equal((await duplicate.json()).id,id);
+  for(const protocol of [1,2]){
+    const issue=await call('/api/upload-tickets','POST',JSON.stringify({protocol,files:[{name:'clip.mp4',mime:'video/mp4',size:bytes.length}]}));
+    const {ticket}=(await issue.json()).tickets[0];
+    const status=await worker.fetch(req('/api/background-upload-chunks?action=status','POST',null,{'x-vault-upload-ticket':ticket}),e);
+    const result=await status.json();assert.equal(status.status,200);assert.equal(result.duplicate,true);assert.equal(result.completed,true);assert.equal(result.id,id);
+  }
+  assert.equal((await (await call('/api/storage')).json()).usedBytes,before);
+  assert.equal((await (await call('/api/images')).json()).items.length,1);
+  assert.equal((await call('/api/images/'+id,'PATCH',JSON.stringify({name:'renamed.mp4'}))).status,200);
+  assert.equal((await (await check('renamed.mp4')).json()).duplicate,true);
+  assert.equal((await (await check('clip.mp4')).json()).duplicate,false);
+  assert.equal((await upload('clip.mp4')).status,201);
+  const concurrent=await Promise.all([upload('new.mp4'),upload('new.mp4')]);
+  assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,201]);
+});
+
+test('project file storage keeps latest, supports arbitrary files and requires password to delete project',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  assert.equal((await worker.fetch(req('/api/projects'),e)).status,401);
+  const created=await call('/api/projects','POST',JSON.stringify({name:'Test project'}));assert.equal(created.status,201);
+  const {id}=await created.json(),path='/api/projects/'+id;
+  const upload=async(name,bytes)=>{
+    const init=await call(path+'/uploads','POST',JSON.stringify({name,size:bytes.length}));assert.equal(init.status,201);
+    const {uploadId,expiry}=await init.json(),url=path+'/uploads/'+expiry+'/'+uploadId;
+    const part=await call(url+'?action=part&index=0','POST',bytes,{'content-length':String(bytes.length)});assert.equal(part.status,200);
+    const finish=await call(url+'?action=finish','POST');assert.equal(finish.status,201);return {url,data:await finish.json()};
+  };
+  const a=await upload('source.zip',Uint8Array.of(1,2,3)),b=await upload('source.zip',Uint8Array.of(4,5,6));
+  const detail=await (await call(path)).json();assert.equal(detail.versions.length,2);assert.notEqual(a.data.project.latestId,b.data.project.latestId);
+  assert.equal(detail.latestId,b.data.project.latestId);assert.equal(detail.totalBytes,6);
+  const get=await call(path+'/files/'+detail.latestId);assert.equal(get.headers.get('content-type'),'application/octet-stream');assert.match(get.headers.get('content-disposition'),/attachment/);assert.deepEqual(new Uint8Array(await get.arrayBuffer()),Uint8Array.of(4,5,6));
+  assert.equal((await call(path,'DELETE',JSON.stringify({password:'bad'}))).status,403);
+  assert.equal((await call(path,'DELETE','{}')).status,400);
+  assert.equal((await (await call(path)).json()).versions.length,2);
+  assert.equal((await call(path+'/files/'+detail.latestId,'DELETE')).status,200);
+  assert.equal((await (await call(path)).json()).latestId,a.data.project.latestId);
+  assert.equal((await call(path,'DELETE',JSON.stringify({password:'gallery-password'}))).status,200);
+  assert.equal((await call(path)).status,404);assert.equal((await (await call('/api/projects')).json()).projects.length,0);
+});
+test('project retention deletes oldest only after successful new upload and preserves an oversized latest file',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const {id}=await (await call('/api/projects','POST','{"name":"Retention"}')).json(),path='/api/projects/'+id;
+  // Simulate old large objects via R2 metadata sizes (without allocating 100 MB in test RAM).
+  const prefix=[...e.IMAGE_BUCKET.values.keys()].find(k=>k.endsWith('/'+id+'/project.json')).replace('project.json','files/');
+  const oldest=crypto.randomUUID(),newer=crypto.randomUUID();
+  await e.IMAGE_BUCKET.put(prefix+oldest,Uint8Array.of(1),{customMetadata:{name:'old.zip',createdAt:'1'}});
+  await e.IMAGE_BUCKET.put(prefix+newer,Uint8Array.of(2),{customMetadata:{name:'newer.zip',createdAt:'2'}});
+  const base=e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);
+  e.IMAGE_BUCKET.list=async options=>{const p=await base(options);for(const o of p.objects)if(o.key===prefix+oldest||o.key===prefix+newer)o.size=60_000_000;return p;};
+  const {uploadId,expiry}=await (await call(path+'/uploads','POST','{"name":"latest.zip","size":3}')).json(),url=path+'/uploads/'+expiry+'/'+uploadId;
+  assert.equal((await (await call(path)).json()).versions.length,2);
+  assert.equal((await call(url+'?action=part&index=0','POST',Uint8Array.of(3,4,5),{'content-length':'3'})).status,200);
+  const finish=await call(url+'?action=finish','POST');assert.equal(finish.status,201);
+  const d=(await finish.json()).project;assert.equal(d.versions.length,2);assert.equal(d.versions[0].id,uploadId);assert.equal(await e.IMAGE_BUCKET.head(prefix+oldest),null);
+  const {uploadId:big,expiry:exp}=await (await call(path+'/uploads','POST','{"name":"big.zip","size":3}')).json(),u=path+'/uploads/'+exp+'/'+big;
+  const previous=e.IMAGE_BUCKET.list.bind(e.IMAGE_BUCKET);e.IMAGE_BUCKET.list=async options=>{const p=await previous(options);for(const o of p.objects)if(o.key===prefix+big)o.size=101_000_000;return p;};
+  assert.equal((await call(u+'?action=part&index=0','POST',Uint8Array.of(6,7,8),{'content-length':'3'})).status,200);
+  const result=await (await call(u+'?action=finish','POST')).json();assert.equal(result.project.versions.length,1);assert.equal(result.project.latestId,big);
+});
+
+test('album member IDs are owner-scoped and avoid reading every media object',async()=>{
+  const e=env(),login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0],call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const {id:album}=await (await call('/api/albums','POST','{"name":"Cache"}')).json();
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const {id}=await (await call('/api/images?album='+album,'POST',png,{'content-type':'image/png','x-image-name':'cache.png'})).json();
+  const path='/api/albums/'+album+'/members';
+  assert.equal((await worker.fetch(req(path),e)).status,401);
+  const head=e.IMAGE_BUCKET.head.bind(e.IMAGE_BUCKET);let mediaHeads=0;
+  e.IMAGE_BUCKET.head=async key=>{if(key.includes('/images/'))mediaHeads++;return head(key);};
+  const result=await (await call(path)).json();assert.deepEqual(result.ids,[id]);assert.equal(mediaHeads,0);
+  await call('/api/albums/'+album+'/images/'+id,'DELETE');
+  assert.deepEqual((await (await call(path)).json()).ids,[]);
+});
+
+test('background download capability survives viewer logout, but cannot read the catalog or mutate files',async()=>{
+  const e=env(),bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const saved=await worker.fetch(req('/api/images','POST',bytes,{cookie,'content-type':'video/mp4','x-image-name':'background.mp4'}),e);
+  assert.equal(saved.status,201);const {id}=await saved.json();
+  const requestBody=JSON.stringify({ids:[id]});
+  assert.equal((await worker.fetch(req('/api/download-tickets','POST',requestBody),e)).status,401);
+  const issue=await worker.fetch(req('/api/download-tickets','POST',requestBody,{cookie}),e);
+  assert.equal(issue.status,200);const {tickets:[cap]}=await issue.json();
+  assert.equal(cap.id,id);assert.equal(cap.size,16);
+  const h={'x-vault-download-ticket':cap.ticket,range:'bytes=4-7'};
+  assert.equal((await worker.fetch(req('/api/logout','POST',null,{cookie}),e)).status,200);
+  const result=await worker.fetch(req('/api/background-download','GET',null,h),e);
+  assert.equal(result.status,206);assert.equal(result.headers.get('content-range'),'bytes 4-7/16');
+  assert.deepEqual([...new Uint8Array(await result.arrayBuffer())],[102,116,121,112]);
+  assert.equal((await worker.fetch(req('/api/images','GET',null,h),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/images/'+id,'DELETE',null,h),e)).status,401);
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,{'x-vault-download-ticket':cap.ticket}),e)).status,416);
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,{...h,range:'bytes=4-999'}),e)).status,416);
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,{...h,'x-vault-download-ticket':cap.ticket+'x'}),e)).status,401);
+  e.VAULT_VIEW_PASSWORD='rotated';
+  assert.equal((await worker.fetch(req('/api/background-download','GET',null,h),e)).status,401);
+});
+
+
+test('capabilities reports background download support only to an authenticated viewer', async () => {
+  const e=env();
+  const denied=await worker.fetch(req('/api/capabilities'),e);
+  assert.equal(denied.status,401);
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const res=await worker.fetch(req('/api/capabilities','GET',null,{cookie}),e);
+  assert.equal(res.status,200);
+  assert.match(res.headers.get('cache-control'),/no-store/);
+  assert.deepEqual(await res.json(),{version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
+  const probe=await worker.fetch(req('/api/download-tickets','POST',JSON.stringify({ids:[]}),{cookie}),e);
+  assert.equal(probe.status,400);
+  assert.deepEqual(await probe.json(),{error:'Invalid IDs'});
+  assert.equal(e.IMAGE_BUCKET.values.size,0);
+});
+
+
 test('storage reports reuse a recent count, expire and invalidate on changes', async t => {
   const e = env();
   let now = Date.now(), scans = 0;
@@ -203,6 +471,13 @@ test('storage reports reuse a recent count, expire and invalidate on changes', a
   now += 61_000;
   assert.equal((await report()).usedBytes, 5);
   assert.equal(scans, 2);
+  await e.IMAGE_BUCKET.put('external-new','abc');
+  assert.equal((await report()).usedBytes,5); // display may be stale
+  e.VAULT_STORAGE_LIMIT_BYTES='8';
+  const rejected=await worker.fetch(req('/internal/v1/users/'+'a'.repeat(32)+'/images/'+crypto.randomUUID(),'PUT',Uint8Array.of(255,216,255,217),{...headers,'content-type':'image/jpeg'}),e);
+  assert.equal(rejected.status,507); // quota always sees the new external bytes
+  delete e.VAULT_STORAGE_LIMIT_BYTES;
+  await e.IMAGE_BUCKET.delete('external-new');
   const path = '/internal/v1/users/'+'a'.repeat(32)+'/images/'+crypto.randomUUID();
   const jpeg = Uint8Array.of(255,216,255,217);
   assert.equal((await worker.fetch(req(path,'PUT',jpeg,{...headers,'content-type':'image/jpeg'}),e)).status,201);
@@ -226,6 +501,7 @@ test('viewer and Studio thumbnails share image transformation and enforce their 
   assert.equal((await call(path, {})).status,401);
   assert.equal((await call(internal, {})).status,401);
   assert.equal((await call(path, viewer)).status,503);
+  e.VAULT_THUMBNAILS_ENABLED='true';
   e.IMAGES = {input(body){return {transform(options){
     assert.deepEqual(options,{width:256,height:256,fit:'scale-down'});
     return {async output(format){
@@ -234,6 +510,10 @@ test('viewer and Studio thumbnails share image transformation and enforce their 
       return {response:()=>new Response('fixture-preview')};
     }};
   }};}};
+  e.VAULT_THUMBNAILS_ENABLED='false';
+  assert.equal((await call(path, viewer)).status,503);
+  e.VAULT_THUMBNAILS_ENABLED='true';
+  assert.equal((await call('/internal/v1/users/'+'b'.repeat(32)+'/images/'+id+'/thumbnail',h)).status,404);
   for (const [url, headers] of [[path,viewer],[internal,h]]) {
     const preview = await call(url,headers);
     assert.equal(preview.status,200);
