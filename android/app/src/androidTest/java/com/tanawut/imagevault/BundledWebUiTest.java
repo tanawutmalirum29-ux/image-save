@@ -56,6 +56,8 @@ public final class BundledWebUiTest {
             geometry("#saveOfflineSettings");
             geometry(".settings-header [data-close=offlineSettingsDialog]");
             assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent.includes('ติดมากับ APK')"));
+            assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent.includes('APK "+BuildConfig.VERSION_NAME+"') && document.getElementById('appVersionStatus').textContent.includes('UI 1.0.0-ui.17')"));
+            assertEquals("true",evaluate("/^[a-f0-9]{12}$/.test(document.querySelector('meta[name=\"vault-ui-revision\"]').content)"));
 
             evaluate("document.getElementById('mobileDown').value='45';document.getElementById('mobileUp').value='22';"
                 +"document.querySelector('#offlineSettingsDialog .settings-body').scrollTop=100000;true");
@@ -93,6 +95,9 @@ public final class BundledWebUiTest {
                 assets.put(name,out.toByteArray());
             }
         }
+        JSONObject originalEntries=new JSONObject();for(String name:WebUiUpdate.ASSETS){byte[] data=assets.get(name);originalEntries.put(name,new JSONObject().put("bytes",data.length).put("sha256",WebUiUpdate.hash(data)));}
+        JSONObject originalManifest=new JSONObject().put("format",1).put("versionCode",BuildConfig.VERSION_CODE).put("prefix",WebShellPolicy.prefix(BuildConfig.VERSION_CODE)).put("assets",originalEntries);
+        assertEquals("unchanged",updates.stage(originalManifest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),(name,digest,size)->{throw new AssertionError("Packaged bytes downloaded again");}));assertNull(updates.load());
         byte[] css=(new String(assets.get("style.css"),java.nio.charset.StandardCharsets.UTF_8)+"\n/* update test */").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         assets.put("style.css",css);
         for(String name:WebUiUpdate.ASSETS){byte[] data=assets.get(name);entries.put(name,new JSONObject().put("bytes",data.length).put("sha256",WebUiUpdate.hash(data)));}

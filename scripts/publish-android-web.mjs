@@ -7,14 +7,21 @@ const projectRoot=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export function publishAndroidWeb({root=projectRoot,output=join(root,'public/__vault_update__')}={}){
   const temp=mkdtempSync(join(tmpdir(),'vault-publish-'));
   try{
-    const bundle=packAndroidWeb({root,output:temp});
-    const target=join(output,String(bundle.versionCode));
-    const manifest={format:1,versionCode:bundle.versionCode,versionName:bundle.versionName,prefix:bundle.prefix,assets:bundle.assets};
-    rmSync(output,{recursive:true,force:true});mkdirSync(target,{recursive:true});
-    for(const [name,asset] of Object.entries(bundle.assets)){
-      const folder=join(target,asset.sha256);mkdirSync(folder,{recursive:true});writeFileSync(join(folder,name),readFileSync(join(bundle.directory,name)));
-    }
-    writeFileSync(join(target,'manifest.json'),JSON.stringify(manifest)+'\n');
+    const current=packAndroidWeb({root,output:temp});
+    rmSync(output,{recursive:true,force:true});mkdirSync(output,{recursive:true});
+    const publish=bundle=>{
+      const target=join(output,String(bundle.versionCode));
+      const manifest={format:1,versionCode:bundle.versionCode,versionName:bundle.versionName,prefix:bundle.prefix,uiVersion:bundle.uiVersion,uiRevision:bundle.uiRevision,assets:bundle.assets};
+      mkdirSync(target,{recursive:true});
+      for(const [name,asset] of Object.entries(bundle.assets)){
+        const folder=join(target,asset.sha256);mkdirSync(folder,{recursive:true});writeFileSync(join(folder,name),readFileSync(join(bundle.directory,name)));
+      }
+      writeFileSync(join(target,'manifest.json'),JSON.stringify(manifest)+'\n');return manifest;
+    };
+    const manifest=publish(current);
+    // Alpha 17 changes only the public UI delivery. Keep the UI compatible
+    // with Alpha 16 and publish its original version-scoped namespace too.
+    if(current.versionCode===17)publish(packAndroidWeb({root,output:temp,nativeVersionCode:16,nativeVersionName:'1.0.0-alpha.16'}));
     return manifest;
   }finally{rmSync(temp,{recursive:true,force:true});}
 }

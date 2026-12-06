@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
             @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError err){if(req.isForMainFrame()){mainError=true;showError("เปิดคลังไม่ได้ · ตรวจสอบอินเทอร์เน็ต หรือเข้าออนไลน์ครั้งแรกก่อน");}}
             @Override public void onReceivedHttpError(WebView v,WebResourceRequest req,WebResourceResponse response){if(req.isForMainFrame()&&WebShellPolicy.isBundlePath(req.getUrl().toString())){mainError=true;showError("เปิดหน้าจอแอปไม่ได้ กรุณาตรวจสอบไฟล์ APK ที่ติดตั้ง");}}
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(!allowed(Uri.parse(url))){mainError=true;v.stopLoading();showError("ไม่อนุญาตให้ออกจากโดเมนคลัง");}}
-            @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url))){hideCover();if(bundledHome.equals(url))shell.updates.check(false,null);}}
+            @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url))){hideCover();if(bundledHome.equals(url)){if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))v.evaluateJavascript("window.vaultAutoCheckUi?.()",null);else shell.updates.check(false,null);}}}
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public void onShowCustomView(View view, CustomViewCallback callback){showFullScreenView(view,callback);}
@@ -119,15 +119,24 @@ public final class MainActivity extends Activity {
             @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
         });
         // Origin-scoped message channel; no unrestricted JavascriptInterface.
-        if(Build.VERSION.SDK_INT>=29&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+        if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
             WebViewCompat.addWebMessageListener(web,"VaultUiUpdate",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!bundledHome.equals(view.getUrl()))return;
                 String op=message.getData();
-                if("status".equals(op)){reply.postMessage(shell.snapshot==null?"bundled":"cached");return;}
-                if("reset".equals(op)){reply.postMessage(shell.updates.reset()?"reset":"busy");return;}
-                if(!"check".equals(op))return;
-                reply.postMessage("checking");shell.updates.check(true,status->runOnUiThread(()->{if(view==web&&foreground&&bundledHome.equals(view.getUrl()))reply.postMessage(status);}));
+                if("status".equals(op)){reply.postMessage(uiUpdateMessage(shell,shell.snapshot==null?"bundled":"cached",null));return;}
+                if("reset".equals(op)){reply.postMessage(uiUpdateMessage(shell,shell.updates.reset()?"reset":"busy",null));return;}
+                if(!"check".equals(op)&&!"auto".equals(op))return;
+                reply.postMessage(uiUpdateMessage(shell,"checking",null));
+                shell.updates.check("check".equals(op),status->{
+                    WebUiUpdate.Snapshot staged=shell.updates.load();
+                    boolean pending=staged!=null&&(shell.snapshot==null||!staged.id.equals(shell.snapshot.id));
+                    String result=pending&&("unchanged".equals(status)||"throttled".equals(status))?"ready":status;
+                    String data=uiUpdateMessage(shell,result,staged);
+                    runOnUiThread(()->{if(view==web&&foreground&&bundledHome.equals(view.getUrl()))reply.postMessage(data);});
+                });
             });
+        }
+        if(Build.VERSION.SDK_INT>=29&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
             WebViewCompat.addWebMessageListener(web,"VaultGallery",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){
                     reply.postMessage("{\"ok\":false,\"error\":\"แอปถูกล็อกหรือโดเมนไม่ถูกต้อง\"}");return;
@@ -305,6 +314,17 @@ public final class MainActivity extends Activity {
     }
     private void abortExport(){if(Build.VERSION.SDK_INT>=29&&activeExport!=null){activeExport.close();activeExport=null;activeExportId=null;}}
     private void invalidateExport(){exportEpoch++;exports.execute(this::abortExport);}
+    private String uiUpdateMessage(BundledWebShell shell,String status,WebUiUpdate.Snapshot staged){
+        try{
+            JSONObject data=new JSONObject().put("status",status).put("apkVersion",BuildConfig.VERSION_NAME).put("source",shell.snapshot==null?"bundled":"cached");
+            if(staged!=null){
+                boolean pending=shell.snapshot==null||!staged.id.equals(shell.snapshot.id);
+                data.put("pending",pending);
+                if(pending)data.put("pendingVersion",staged.uiVersion).put("pendingRevision",staged.uiRevision);
+            }else if("reset".equals(status)||"unchanged".equals(status)||"throttled".equals(status))data.put("pending",false);
+            return data.toString();
+        }catch(Exception e){return "{\"status\":\"unavailable\"}";}
+    }
     private void loadLockedHome(){
         final WebView target=web;final int g=++generation;mainError=false;
         CookieManager.getInstance().setCookie(origin,"image_vault_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",ok->{

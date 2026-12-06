@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111317">
+<meta name="vault-ui-version" content="1.0.0-ui.17">
+<meta name="vault-ui-revision" content="dev">
 <title>Image Vault · คลังภาพส่วนตัว</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
@@ -32,7 +34,7 @@
 <section id="loginView" class="login">
 <form id="loginForm" class="login-card">
 <div class="brandmark"><svg><use href="#i-vault"/></svg></div>
-<div class="eyebrow">PRIVATE COLLECTION</div><h1>Image Vault</h1><p>พื้นที่เก็บภาพส่วนตัวของคุณ</p>
+<div class="eyebrow">PRIVATE COLLECTION</div><h1>Image Vault</h1><p>พื้นที่เก็บภาพส่วนตัวของคุณ</p><p id="loginVersion" class="muted"></p>
 <label for="password">รหัสผ่าน</label>
 <input id="password" type="password" required autocomplete="current-password" placeholder="กรอกรหัสผ่าน">
 <div id="loginError" class="error hidden" role="alert"></div>
@@ -42,7 +44,7 @@
 </section>
 <div id="appView" class="hidden">
 <header class="top"><div class="top-inner">
-<div class="brand"><span class="brandmark small"><svg><use href="#i-vault"/></svg></span><span>Image Vault<small>PRIVATE LIBRARY</small></span></div>
+<div class="brand"><span class="brandmark small"><svg><use href="#i-vault"/></svg></span><span>Image Vault<small id="headerUiVersion">UI</small></span></div>
 <div class="top-actions"><button id="offlineSettings" type="button" class="settings-trigger" aria-haspopup="dialog" aria-controls="offlineSettingsDialog"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>ตั้งค่า</span></button><button id="toggleUpload" class="primary"><svg><use href="#i-plus"/></svg><span>อัปโหลด</span></button>
 <details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop"><button id="installApp" class="hidden">ติดตั้งแอป</button><button id="uploadQueueMenu" type="button" class="hidden">คิวอัปโหลด</button><button id="syncLocal">เก็บรายการที่โหลดไว้ดูออฟไลน์</button><button id="newAlbum"><svg><use href="#i-folder"/></svg>สร้างอัลบั้ม</button><button id="refresh">รีเฟรชคลังภาพ</button><hr><button id="logout">ล็อกแอป</button></div></details></div>
 </div></header>
@@ -69,7 +71,7 @@
 </div>
 <div class="settings-body">
   <p id="serverCompatibilityStatus" class="compatibility-status hidden" role="status"></p>
-  <section id="uiUpdateGroup" class="setting-group hidden" aria-labelledby="uiUpdateTitle"><h3 id="uiUpdateTitle">อัปเดตหน้าจอแอป</h3><p class="muted">ตรวจอัตโนมัติบน Wi-Fi · ใช้ UI เดิมจนกว่าเปิดแอปใหม่</p><p id="uiUpdateStatus" class="muted" role="status">พร้อมตรวจสอบ</p><div class="dialog-actions"><button type="button" id="uiUpdateReset">คืน UI จาก APK</button><button type="button" class="primary" id="uiUpdateCheck">ตรวจอัปเดต</button></div></section>
+  <section id="uiUpdateGroup" class="setting-group hidden" aria-labelledby="uiUpdateTitle"><h3 id="uiUpdateTitle">อัปเดตหน้าจอแอป</h3><p class="muted">ตรวจและดาวน์โหลดอัตโนมัติเมื่อมีอินเทอร์เน็ต ทั้ง Wi-Fi และเน็ตมือถือ · ใช้ความเร็วตามที่ตั้งไว้ · เปิดแอปใหม่เพื่อใช้ UI ที่ดาวน์โหลดแล้ว</p><p id="uiUpdateStatus" class="muted" role="status">พร้อมตรวจสอบ</p><p id="uiUpdatePending" class="muted hidden" role="status"></p><div class="dialog-actions"><button type="button" id="uiUpdateReset">คืน UI จาก APK</button><button type="button" class="primary" id="uiUpdateCheck">ตรวจอัปเดต</button></div></section>
   <section class="setting-group" aria-labelledby="downloadSettingsTitle">
     <h3 id="downloadSettingsTitle"><svg aria-hidden="true"><use href="#i-download"/></svg> การดาวน์โหลดออฟไลน์</h3>
     <p class="muted">สำเนาในแอปเข้ารหัสด้วยรหัสผ่านคลัง</p>
