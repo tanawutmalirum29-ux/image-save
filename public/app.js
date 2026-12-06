@@ -156,7 +156,7 @@
     if(galleryMutation(path,String(options.method||'GET').toUpperCase())&&!data.duplicate)invalidateGallery();
     return data;
   }
-  let uiSource='',apkVersion=bundledShell?'1.0.0-alpha.'+nativeCode:'',updateBusy=false,resetUi=false,lastAuto=0,updateTimer;
+  let uiSource='',apkVersion=bundledShell?'1.0.0-alpha.'+nativeCode:'',updateBusy=false,resetUi=false,lastAuto=0,updateTimer,legacyStaged=false;
   const uiUpdateMessages={bundled:'ใช้หน้าจอที่ติดมากับ APK',cached:'ใช้ UI ที่บันทึกในเครื่อง',checking:'กำลังตรวจสอบและดาวน์โหลดเฉพาะไฟล์ UI ที่เปลี่ยน…',ready:'ดาวน์โหลด UI ใหม่แล้ว · ออกจากแอปและเปิดใหม่เพื่อใช้',unchanged:'UI ในเครื่องตรงกับเซิร์ฟเวอร์แล้ว',offline:'ไม่มีอินเทอร์เน็ต · ใช้หน้าจอเดิมได้',wifi:'เชื่อมต่ออินเทอร์เน็ตเพื่อตรวจอัปเดต',busy:'กำลังตรวจสอบอยู่ · จะลองใหม่อัตโนมัติ',throttled:'ตรวจสอบอัตโนมัติแล้ว',unavailable:'ยังรับ UI ใหม่ไม่ได้ · หน้าจอเดิมและข้อมูลออฟไลน์ยังอยู่',reset:'คืน UI จาก APK แล้ว · ออกจากแอปและเปิดใหม่'};
   const legacyUpdateKey='vault-ui-auto-'+nativeCode;
   function renderVersions(){
@@ -186,7 +186,12 @@
     window.VaultUiUpdate.onmessage=event=>{
       let info;try{info=JSON.parse(String(event.data));}catch{info={status:String(event.data)};}
       if(!info||typeof info.status!=='string')return;
-      const status=info.status;
+      let status=info.status;
+      if(nativeCode<17){
+        if(status==='ready')legacyStaged=true;
+        if(status==='reset')legacyStaged=false;
+        if(status==='unchanged'&&legacyStaged)status='ready';
+      }
       if(['bundled','cached'].includes(info.source))uiSource=info.source;
       else if(['bundled','cached'].includes(status))uiSource=status;
       if(typeof info.apkVersion==='string'&&/^[a-zA-Z0-9.-]{1,60}$/.test(info.apkVersion))apkVersion=info.apkVersion;
@@ -194,6 +199,7 @@
       if(status!=='checking'&&!['bundled','cached'].includes(status)){updateBusy=false;clearTimeout(updateTimer);}
       if(status!=='throttled'||$('uiUpdateStatus').textContent===uiUpdateMessages.checking)$('uiUpdateStatus').textContent=uiUpdateMessages[status]||uiUpdateMessages.unavailable;
       if(nativeCode<17&&['busy','unavailable','offline','wifi'].includes(status))markLegacy(Date.now()-29*60*1000);
+      if(nativeCode<17&&status==='unchanged')$('uiUpdateStatus').textContent='UI ที่บันทึกไว้ตรงกับเซิร์ฟเวอร์ · ตรวจเวอร์ชันที่ใช้อยู่ด้านบนหลังเปิดแอปใหม่';
       if(info.pending===true){
         $('uiUpdatePending').textContent='อัปเดตที่ดาวน์โหลดแล้ว: '+(info.pendingVersion||'UI ใหม่')+(info.pendingRevision?' · '+info.pendingRevision:'')+' · เปิดแอปใหม่เพื่อใช้';
         hidden('uiUpdatePending',false);
