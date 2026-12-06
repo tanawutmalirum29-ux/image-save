@@ -23,6 +23,7 @@ final class WebUiUpdate {
     private static final Object CACHE_LOCK=new Object();
     private static String lastKey="";
     private static long lastAttempt;
+    private static boolean lastSucceeded;
     private final Context context;
     private final String origin, key, prefix;
     private final int nativeVersion;
@@ -30,8 +31,8 @@ final class WebUiUpdate {
     interface Fetcher { byte[] fetch(String name,String hash,int size)throws Exception; }
     interface Result { void done(String status); }
     static final class Snapshot {
-        final String id;final Map<String,byte[]> assets;
-        Snapshot(String id,Map<String,byte[]> assets){this.id=id;this.assets=Collections.unmodifiableMap(assets);}
+        final String id,uiVersion,uiRevision;final Map<String,byte[]> assets;
+        Snapshot(String id,String uiVersion,String uiRevision,Map<String,byte[]> assets){this.id=id;this.uiVersion=uiVersion;this.uiRevision=uiRevision;this.assets=Collections.unmodifiableMap(assets);}
     }
     WebUiUpdate(Context c,String origin,int nativeVersion){
         this.context=c.getApplicationContext();this.origin=origin;this.nativeVersion=nativeVersion;
@@ -68,10 +69,11 @@ final class WebUiUpdate {
     Snapshot load(){ synchronized(CACHE_LOCK){
         try(DataInputStream in=new DataInputStream(new BufferedInputStream(cache.openRead()))){
             byte[] metadata=exact(in,in.readInt(),MAX_MANIFEST);
-            JSONObject items=manifest(metadata).getJSONObject("assets");Map<String,byte[]> result=new HashMap<>();
+            JSONObject manifest=manifest(metadata),items=manifest.getJSONObject("assets");Map<String,byte[]> result=new HashMap<>();
             for(String name:ASSETS){JSONObject item=items.getJSONObject(name);byte[] bytes=exact(in,in.readInt(),MAX_FILE);if(!matches(bytes,item))throw new IOException("Corrupt cache");result.put(name,bytes);}
             if(in.read()!=-1)throw new IOException("Unexpected cache data");
-            return new Snapshot(hash(metadata),result);
+            String version=manifest.optString("uiVersion",""),revision=manifest.optString("uiRevision","");
+            return new Snapshot(hash(metadata),version.matches("[a-zA-Z0-9.-]{1,40}")?version:"",revision.matches("[a-f0-9]{12}")?revision:"",result);
         }catch(Exception e){return null;}
     }}
     private byte[] packaged(String name)throws IOException{
@@ -81,14 +83,15 @@ final class WebUiUpdate {
     String stage(byte[] metadata,Fetcher fetcher)throws Exception{
         JSONObject items=manifest(metadata).getJSONObject("assets");Snapshot previous=load();String id=hash(metadata);
         if(previous!=null&&previous.id.equals(id))return "unchanged";
-        Map<String,byte[]> result=new HashMap<>();
+        Map<String,byte[]> result=new HashMap<>();boolean sameAsPackaged=previous==null;
         for(String name:ASSETS){
             JSONObject item=items.getJSONObject(name);byte[] data=previous==null?null:previous.assets.get(name);
             if(!matches(data,item))data=packaged(name);
-            if(!matches(data,item))data=fetcher.fetch(name,item.getString("sha256"),item.getInt("bytes"));
+            if(!matches(data,item)){sameAsPackaged=false;data=fetcher.fetch(name,item.getString("sha256"),item.getInt("bytes"));}
             if(!matches(data,item))throw new IOException("UI integrity check failed");
             result.put(name,data);
         }
+        if(sameAsPackaged)return "unchanged";
         synchronized(CACHE_LOCK){
         FileOutputStream raw=null;
         try{
@@ -100,8 +103,8 @@ final class WebUiUpdate {
         }
         return "ready";
     }
-    private byte[] request(String path,int cap,boolean manual,long deadline)throws Exception{
-        if(!TransferPolicy.online(context)||(!manual&&!TransferPolicy.wifi(context)))throw new IOException("Network unavailable");
+    private byte[] request(String path,int cap,long deadline)throws Exception{
+        if(!TransferPolicy.online(context))throw new IOException("Network unavailable");
         String url=origin+path;if(!OriginPolicy.allows(origin,url))throw new IOException("Invalid origin");
         HttpsURLConnection conn=(HttpsURLConnection)new URL(url).openConnection();
         conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(5000);conn.setReadTimeout(8000);conn.setUseCaches(false);
@@ -113,7 +116,6 @@ final class WebUiUpdate {
                 ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[4096];int n;
                 while((n=in.read(buf))!=-1){
                     if(n>cap-out.size()||SystemClock.elapsedRealtime()>deadline)throw new IOException("Update limit reached");
-                    if(!manual&&!TransferPolicy.wifi(context))throw new IOException("Wi-Fi disconnected");
                     TransferPacer.await(n,()->TransferPolicy.downloadRate(context,TransferPolicy.wifi(context)),SystemClock::elapsedRealtime,SystemClock::sleep,()->SystemClock.elapsedRealtime()<deadline);
                     out.write(buf,0,n);
                 }
@@ -122,19 +124,20 @@ final class WebUiUpdate {
         }finally{conn.disconnect();}
     }
     void check(boolean manual,Result callback){
-        if(!TransferPolicy.online(context)||(!manual&&!TransferPolicy.wifi(context))){if(callback!=null)callback.done(manual?"offline":"wifi");return;}
+        if(!TransferPolicy.online(context)){if(callback!=null)callback.done("offline");return;}
         synchronized(WebUiUpdate.class){
             long now=SystemClock.elapsedRealtime();
-            if(!manual&&key.equals(lastKey)&&now-lastAttempt<30*60*1000L)return;
+            if(!manual&&key.equals(lastKey)&&now-lastAttempt<(lastSucceeded?30*60*1000L:60*1000L)){if(callback!=null)callback.done("throttled");return;}
             if(!BUSY.compareAndSet(false,true)){if(callback!=null)callback.done("busy");return;}
-            lastKey=key;lastAttempt=now;
+            lastKey=key;lastAttempt=now;lastSucceeded=false;
         }
         EXECUTOR.execute(()->{
             String status;
             try{
                 long deadline=SystemClock.elapsedRealtime()+5*60*1000L;
-                byte[] metadata=request(prefix+"manifest.json",MAX_MANIFEST,manual,deadline);
-                status=stage(metadata,(name,digest,size)->request(prefix+digest+"/"+name,size,manual,deadline));
+                byte[] metadata=request(prefix+"manifest.json",MAX_MANIFEST,deadline);
+                status=stage(metadata,(name,digest,size)->request(prefix+digest+"/"+name,size,deadline));
+                synchronized(WebUiUpdate.class){lastSucceeded=true;}
             }catch(Exception e){status="unavailable";}
             finally{BUSY.set(false);}
             if(callback!=null)callback.done(status);
