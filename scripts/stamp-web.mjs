@@ -1,7 +1,10 @@
 import {createHash} from 'node:crypto';
 import {publishAndroidWeb} from './publish-android-web.mjs';
+import {ASSETS,uiIdentity,stampUiHtml} from './pack-android-web.mjs';
 import {readFileSync,writeFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../public/'+p,import.meta.url));
+const identity=uiIdentity(new Map(ASSETS.map(name=>[name,read(name)])));
+writeFileSync(new URL('../public/index.html',import.meta.url),stampUiHtml(read('index.html').toString('utf8'),identity.uiRevision));
 const sw=read('sw.js').toString('utf8');
 const pattern=/const CACHE='vault-shell-[^']+';/;
 if(!pattern.test(sw))throw Error('Service worker cache marker missing');
