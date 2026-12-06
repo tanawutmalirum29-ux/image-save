@@ -80,6 +80,39 @@ public final class BundledWebUiTest {
         }
     }
 
+    @Test public void verifiedUiSnapshotReusesUnchangedAssetsAndRejectsCorruption() throws Exception {
+        Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        WebUiUpdate updates=new WebUiUpdate(context,"https://ui-"+java.util.UUID.randomUUID()+".test",BuildConfig.VERSION_CODE);
+        java.util.Map<String,byte[]> assets=new java.util.HashMap<>();
+        JSONObject entries=new JSONObject();
+        for(String name:WebUiUpdate.ASSETS){
+            try(java.io.InputStream in=context.getAssets().open("vault-shell/"+name);java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+                byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+                assets.put(name,out.toByteArray());
+            }
+        }
+        byte[] css=(new String(assets.get("style.css"),java.nio.charset.StandardCharsets.UTF_8)+"\n/* update test */").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assets.put("style.css",css);
+        for(String name:WebUiUpdate.ASSETS){byte[] data=assets.get(name);entries.put(name,new JSONObject().put("bytes",data.length).put("sha256",WebUiUpdate.hash(data)));}
+        JSONObject manifest=new JSONObject().put("format",1).put("versionCode",BuildConfig.VERSION_CODE).put("prefix",WebShellPolicy.prefix(BuildConfig.VERSION_CODE)).put("assets",entries);
+        byte[] metadata=manifest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.util.List<String> downloaded=new java.util.ArrayList<>();
+        try{
+            assertNull(updates.load());
+            assertEquals("ready",updates.stage(metadata,(name,digest,size)->{downloaded.add(name);return assets.get(name);}));
+            assertEquals(java.util.Collections.singletonList("style.css"),downloaded);
+            WebUiUpdate.Snapshot valid=updates.load();assertNotNull(valid);assertArrayEquals(css,valid.assets.get("style.css"));
+            assertEquals("unchanged",updates.stage(metadata,(name,digest,size)->{throw new AssertionError("Redundant download");}));
+            entries.put("style.css",new JSONObject().put("bytes",css.length).put("sha256",WebUiUpdate.hash(new byte[]{1})));
+            byte[] corrupt=manifest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try{updates.stage(corrupt,(name,digest,size)->css);fail("Corrupt update was accepted");}catch(java.io.IOException expected){}
+            assertEquals(valid.id,updates.load().id);
+            manifest.put("versionCode",BuildConfig.VERSION_CODE+1);
+            try{updates.stage(manifest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),(name,digest,size)->css);fail("Incompatible update was accepted");}catch(java.io.IOException expected){}
+            assertEquals(valid.id,updates.load().id);
+        }finally{updates.reset();}
+    }
+
     private void awaitSettingsReady() throws Exception {
         awaitTrue("document.getElementById('offlineSettingsDialog').open"
             +" && !document.getElementById('offlineSettingsDialog').hasAttribute('aria-busy')"

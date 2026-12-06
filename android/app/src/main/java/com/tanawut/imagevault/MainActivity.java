@@ -124,7 +124,7 @@ public final class MainActivity extends Activity {
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!bundledHome.equals(view.getUrl()))return;
                 String op=message.getData();
                 if("status".equals(op)){reply.postMessage(shell.snapshot==null?"bundled":"cached");return;}
-                if("reset".equals(op)){shell.updates.reset();reply.postMessage("reset");return;}
+                if("reset".equals(op)){reply.postMessage(shell.updates.reset()?"reset":"busy");return;}
                 if(!"check".equals(op))return;
                 reply.postMessage("checking");shell.updates.check(true,status->runOnUiThread(()->{if(view==web&&foreground&&bundledHome.equals(view.getUrl()))reply.postMessage(status);}));
             });

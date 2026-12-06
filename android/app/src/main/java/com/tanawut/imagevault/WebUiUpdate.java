@@ -20,6 +20,7 @@ final class WebUiUpdate {
     private static final int MAX_FILE=2*1024*1024, MAX_TOTAL=4*1024*1024, MAX_MANIFEST=32*1024;
     private static final ExecutorService EXECUTOR=Executors.newSingleThreadExecutor();
     private static final AtomicBoolean BUSY=new AtomicBoolean();
+    private static final Object CACHE_LOCK=new Object();
     private static String lastKey="";
     private static long lastAttempt;
     private final Context context;
@@ -64,7 +65,7 @@ final class WebUiUpdate {
     private static boolean matches(byte[] data,JSONObject item)throws Exception{
         return data!=null&&data.length==item.getInt("bytes")&&hash(data).equals(item.getString("sha256"));
     }
-    synchronized Snapshot load(){
+    Snapshot load(){ synchronized(CACHE_LOCK){
         try(DataInputStream in=new DataInputStream(new BufferedInputStream(cache.openRead()))){
             byte[] metadata=exact(in,in.readInt(),MAX_MANIFEST);
             JSONObject items=manifest(metadata).getJSONObject("assets");Map<String,byte[]> result=new HashMap<>();
@@ -72,12 +73,12 @@ final class WebUiUpdate {
             if(in.read()!=-1)throw new IOException("Unexpected cache data");
             return new Snapshot(hash(metadata),result);
         }catch(Exception e){return null;}
-    }
+    }}
     private byte[] packaged(String name)throws IOException{
         try(InputStream in=context.getAssets().open("vault-shell/"+name)){return bounded(in,MAX_FILE);}
     }
     /** No partial version is published. Reuse identical bytes from cache or APK. */
-    synchronized String stage(byte[] metadata,Fetcher fetcher)throws Exception{
+    String stage(byte[] metadata,Fetcher fetcher)throws Exception{
         JSONObject items=manifest(metadata).getJSONObject("assets");Snapshot previous=load();String id=hash(metadata);
         if(previous!=null&&previous.id.equals(id))return "unchanged";
         Map<String,byte[]> result=new HashMap<>();
@@ -88,6 +89,7 @@ final class WebUiUpdate {
             if(!matches(data,item))throw new IOException("UI integrity check failed");
             result.put(name,data);
         }
+        synchronized(CACHE_LOCK){
         FileOutputStream raw=null;
         try{
             raw=cache.startWrite();DataOutputStream out=new DataOutputStream(raw);
@@ -95,6 +97,7 @@ final class WebUiUpdate {
             for(String name:ASSETS){byte[] bytes=result.get(name);out.writeInt(bytes.length);out.write(bytes);}
             out.flush();cache.finishWrite(raw);raw=null;
         }finally{if(raw!=null)cache.failWrite(raw);}
+        }
         return "ready";
     }
     private byte[] request(String path,int cap,boolean manual,long deadline)throws Exception{
@@ -137,5 +140,5 @@ final class WebUiUpdate {
             if(callback!=null)callback.done(status);
         });
     }
-    synchronized void reset(){cache.delete();}
+    boolean reset(){synchronized(WebUiUpdate.class){if(BUSY.get())return false;synchronized(CACHE_LOCK){cache.delete();}return true;}}
 }
