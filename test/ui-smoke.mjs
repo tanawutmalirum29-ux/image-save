@@ -77,7 +77,8 @@ const server = createServer(async (request, response) => {
       }
       return json(404, { error: 'Unhandled fixture endpoint' });
     }
-    const path = resolve(publicDir, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
+    const assetPath=url.pathname.replace(/^\/__vault_app__\/(?:16|17)\//,'/');
+    const path = resolve(publicDir, '.' + (assetPath === '/' ? '/index.html' : assetPath));
     if (!path.startsWith(publicDir + '/')) return json(403, { error: 'Forbidden' });
     const content = await readFile(path);
     response.writeHead(200, { 'content-type': mime[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store' }); response.end(content);
@@ -93,10 +94,13 @@ const results = [];
 async function fixture(width = 393, scenario = 'current') {
   const context = await browser.newContext({ viewport: { width, height: width > 650 ? 900 : 780 }, serviceWorkers: 'block', userAgent: 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/145.0.0.0 Mobile Safari/537.36 ImageVaultAndroid/3', locale: 'th-TH' });
   await context.addCookies([{ name: 'smoke_scenario', value: scenario, url: origin }]);
-  await context.addInitScript(() => {
+  await context.addInitScript(scenario => {
     const state = window.__nativeFixture = { started: 0, running: false, paused: false, jobs: [], uploadCalls: 0 };
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:true,limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
+    if(scenario.startsWith('ui-update-')){
+      state.uiCalls=[];window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'1.0.0-ui.18',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
+    }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
@@ -106,11 +110,11 @@ async function fixture(width = 393, scenario = 'current') {
       if (request.op === 'status') return { ok: true, running: state.running, paused: state.paused, jobs: (request.jobs || []).map(job => ({ jobId: job.jobId, offset: job.start, active: state.running, state: state.running ? 'กำลังดาวน์โหลด' : 'รอคิว', speed: 0 })) };
       return { ok: true };
     });
-  });
+  },scenario);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  await page.goto(origin+(scenario.startsWith('ui-update-')?'/__vault_app__/'+scenario.split('-').at(-1)+'/index.html':''), { waitUntil: 'domcontentloaded' });
   await page.locator('#password').fill(password);
   await page.locator('#loginButton').click();
   await page.waitForFunction(() => !document.getElementById('appView').classList.contains('hidden') && document.getElementById('galleryTotal').textContent.includes('75') && window.VaultOffline.ready(), null, { timeout: 15000 });
@@ -341,6 +345,19 @@ try {
       const saved=await page.evaluate(async()=>({rows:await window.VaultOffline.list(),tickets:window.__nativeFixture.lastUpload}));
       assert.equal(saved.tickets.length,2);assert.equal(saved.tickets[0].skipExistingId,item.id);assert.equal(saved.tickets[1].skipExistingId,undefined);
       assert.equal(saved.rows.length,2);assert.equal(saved.rows.find(x=>x.id===item.id).pendingUpload,false);assert.equal(saved.rows.find(x=>x.id===saved.tickets[1].id).pendingUpload,true);assert.ok(!saved.rows.some(x=>x.id===saved.tickets[0].id));assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  for(const code of [16,17])await check('automatic-ui-update-and-active-version-'+code,async()=>{
+    const {context,page,errors}=await fixture(393,'ui-update-'+code);
+    try{
+      await page.waitForFunction(code=>window.__nativeFixture.uiCalls.includes(code===16?'check':'auto'),code);
+      await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('APK 1.0.0-alpha.'+code));
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('UI 1.0.0-ui.17'));
+      await page.waitForFunction(()=>document.getElementById('uiUpdateStatus').textContent.includes('ดาวน์โหลด UI ใหม่แล้ว'));
+      assert.ok((await page.locator('#uiUpdateGroup').innerText()).includes('เน็ตมือถือ'));
+      if(code===17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('1.0.0-ui.18'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ui.18'));}
+      assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
   await check('native-upload-error-is-shown', async () => {
