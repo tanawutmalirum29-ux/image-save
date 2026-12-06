@@ -41,6 +41,7 @@ function storageInfo(env,usedBytes){
 }
 const MULTIPART_TTL = 6 * 60 * 60;
 const OFFLINE_TTL = 8 * 60 * 60, OFFLINE_PART = 256 * 1024, OFFLINE_MAX = 1024 * 1024 * 1024;
+const OFFLINE_PROOF_CHUNK = 8 * 1024 * 1024;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
 const SESSION_COOKIE = 'image_vault_session';
@@ -130,7 +131,7 @@ async function uploadTicket(request,env){
   try{
     if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
     const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
-    if(!['vault-upload-v1','vault-upload-v2'].includes(p.sub)||!ID_RE.test(p.id)||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+(p.sub==='vault-upload-v2'?MULTIPART_TTL:7200)||!MEDIA_TYPES.has(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>(p.sub==='vault-upload-v2'?MAX_MULTIPART_BYTES:MAX_VIDEO_BYTES)||(p.album&&!ID_RE.test(p.album)))return null;
+    if(!['vault-upload-v1','vault-upload-v2'].includes(p.sub)||!ID_RE.test(p.id)||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+(p.sub==='vault-upload-v2'?MULTIPART_TTL:7200)||!MEDIA_TYPES.has(p.mime)||!Number.isSafeInteger(p.size)||p.size<1||p.size>(p.sub==='vault-upload-v2'?MAX_MULTIPART_BYTES:MAX_VIDEO_BYTES)||(p.album&&!ID_RE.test(p.album))||(p.skipExistingId&&!ID_RE.test(p.skipExistingId)))return null;
     return p;
   }catch{return null;}
 }
@@ -206,8 +207,8 @@ async function namedItem(bucket,userId,object){
 // Compare display filenames across the entire owner library, including renamed multipart objects.
 // Read metadata only; no media bodies or content hashes are needed.
 const nameKey=name=>safeText(name,180).normalize('NFC').toLowerCase();
-async function findDuplicate(bucket,owner,name,excludeId=''){
-  const wanted=nameKey(name);if(!wanted)return null;
+async function findDuplicates(bucket,owner,names,excludeId=''){
+  const wanted=new Set(names.map(nameKey).filter(Boolean)),found=new Map();if(!wanted.size)return found;
   const root=`users/${owner}/`,renames=new Map();
   let cursor;
   do{
@@ -221,14 +222,39 @@ async function findDuplicate(bucket,owner,name,excludeId=''){
     for(const o of page.objects){
       const item=itemFromObject(o);
       if(o.customMetadata?.multipart==='1'&&renames.has(item.id))item.name=renames.get(item.id);
-      if(item.id!==excludeId&&nameKey(item.name)===wanted)return item;
+      const key=nameKey(item.name);
+      if(item.id!==excludeId&&wanted.has(key)&&!found.has(key)){found.set(key,item);if(found.size===wanted.size)return found;}
     }
     if(page.truncated&&(!page.cursor||page.cursor===cursor))throw Error('Invalid media cursor');
     cursor=page.truncated?page.cursor:null;
   }while(cursor);
-  return null;
+  return found;
+}
+async function findDuplicate(bucket,owner,name,excludeId=''){
+  return (await findDuplicates(bucket,owner,[name],excludeId)).get(nameKey(name))||null;
 }
 const duplicateResult=(item,extra={})=>json({duplicate:true,id:item.id,name:item.name,...extra});
+
+// Authenticated, read-only proof for adopting an existing file. Bound each read;
+// never transfer media bytes to the device or modify R2 storage. Every range
+// must come from the same object revision, including the final short range.
+async function offlineProof(bucket,owner,id,url){
+  const raw=url.searchParams.get('offset'),size=Number(url.searchParams.get('size')),mime=url.searchParams.get('mime');
+  if(raw===null||!/^\d+$/.test(raw)||!Number.isSafeInteger(size)||size<1||size>OFFLINE_MAX||!MEDIA_TYPES.has(mime))return json({error:'ข้อมูลตรวจสอบไฟล์ไม่ถูกต้องหรือเกิน 1 GiB'},400);
+  const offset=Number(raw),expected=url.searchParams.get('revision');
+  if(!Number.isSafeInteger(offset)||offset<0||offset>=size||offset%OFFLINE_PROOF_CHUNK||(!expected&&offset!==0)||(expected&&expected.length>256))return json({error:'ช่วงตรวจสอบไฟล์ไม่ถูกต้อง'},400);
+  const key=await getObjectKey(bucket,owner,id),head=key&&await bucket.head(key);
+  if(!head||itemFromObject(head).id!==id)return json({error:'ไม่พบไฟล์เดิม'},404);
+  const item=await namedItem(bucket,owner,head),revision=head.version||head.httpEtag;
+  if(item.sizeBytes!==size||item.mime!==mime)return json({error:'ชื่อซ้ำ แต่ขนาดหรือชนิดไฟล์ไม่ตรงกับคลาวด์'},409);
+  if(typeof revision!=='string'||!revision||revision.length>256||(expected&&expected!==revision))return json({error:'ไฟล์บนคลาวด์เปลี่ยนระหว่างตรวจสอบ'},409);
+  const length=Math.min(OFFLINE_PROOF_CHUNK,size-offset),object=await bucket.get(key,{range:{offset,length}});
+  if(!object)return json({error:'ไม่พบไฟล์เดิม'},404);
+  if(object.size!==size||(object.version||object.httpEtag)!==revision||object.httpEtag!==head.httpEtag){try{await object.body?.cancel();}catch{}return json({error:'ไฟล์บนคลาวด์เปลี่ยนระหว่างตรวจสอบ'},409);}
+  const bytes=await new Response(object.body).arrayBuffer();
+  if(bytes.byteLength!==length)return json({error:'ตรวจสอบข้อมูลไฟล์ไม่สมบูรณ์'},502);
+  return json({item,revision,offset,length,sha256:hex(await crypto.subtle.digest('SHA-256',bytes))});
+}
 async function listObjects(bucket, userId, cursor, limit, imagesOnly = false) {
   const result = await bucket.list({
     prefix: `users/${userId}/images/`,
@@ -825,12 +851,22 @@ async function handleViewer(request, env, url) {
   }
   if(url.pathname==='/api/background-upload-chunks'&&request.method==='POST'){
     const p=await uploadTicket(request,env);if(!p)return json({error:'Upload ticket expired or invalid'},401);
+    // The upgraded UI already handled this known duplicate locally. Preserve
+    // native picker ordering without allowing this signed job to upload bytes.
+    if(p.skipExistingId){
+      const action=url.searchParams.get('action');
+      if(action==='cancel')return json({cancelled:true});
+      if(!['status','part','finish'].includes(action))return json({error:'Unknown upload action'},400);
+      const chunkSize=p.sub==='vault-upload-v2'?MULTIPART_CHUNK:UPLOAD_CHUNK;
+      return duplicateResult({id:p.skipExistingId,name:p.name},{completed:true,next:Math.ceil(p.size/chunkSize),chunkSize});
+    }
     return chunkUpload(request,env,url,p);
   }
   if(url.pathname==='/api/background-upload'&&request.method==='POST'){
     const p=await uploadTicket(request,env);
     if(!p)return json({error:'Upload ticket expired or invalid'},401);
     if(p.sub!=='vault-upload-v1')return json({error:'Use multipart endpoint'},409);
+    if(p.skipExistingId)return duplicateResult({id:p.skipExistingId,name:p.name});
     if(await env.IMAGE_BUCKET.head(uploadRoot(p)+'cancelled'))return json({error:'Upload cancelled'},410);
     if((await env.IMAGE_BUCKET.list({prefix:uploadRoot(p)+'part-',limit:1})).objects.length)return json({error:'Use resumable upload endpoint'},409);
     if(request.headers.get('content-type')!==p.mime||Number(request.headers.get('content-length'))!==p.size)return json({error:'Upload metadata mismatch'},400);
@@ -849,7 +885,7 @@ async function handleViewer(request, env, url) {
   const owner = await viewerOwner(env);
   if(url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/'))return handleProjects(request,env,url,owner);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
-  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
+  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true,offlineDuplicateReuse:true}});
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
     return json(storageInfo(env,usedBytes));
@@ -883,7 +919,11 @@ async function handleViewer(request, env, url) {
       if(!name||!Number.isSafeInteger(f.size)||f.size<1||f.size>max)return json({error:modern?'ขนาดไฟล์เกินโควตาคลังหรือข้อจำกัด Multipart หรือชนิดไฟล์ไม่รองรับ':'ขนาดไฟล์เกิน 50 MiB หรือชนิดไฟล์ไม่รองรับ'},400);
       entries.push({sub:modern?'vault-upload-v2':'vault-upload-v1',owner,id:crypto.randomUUID(),name,mime:f.mime,size:f.size,album,createdAt:Date.now(),exp:Math.floor(Date.now()/1000)+(modern?MULTIPART_TTL:7200)});
     }
-    return json({tickets:await Promise.all(entries.map(async p=>({id:p.id,name:p.name,createdAt:p.createdAt,ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK})))});
+    // Older APK/UI clients retain their existing ticket contract. The new UI
+    // gets one snapshot of name collisions, including mixed native batches.
+    const reuseOffline=body.reuseOffline===true;
+    if(reuseOffline){const existing=await findDuplicates(env.IMAGE_BUCKET,owner,entries.map(p=>p.name));for(const p of entries){const item=existing.get(nameKey(p.name));if(item)p.skipExistingId=item.id;}}
+    return json({...(reuseOffline?{reuseOffline:true}:{}),tickets:await Promise.all(entries.map(async p=>({id:p.id,name:p.name,createdAt:p.createdAt,ticket:await signSession(await sessionSecret(env),p),mime:p.mime,size:p.size,chunkSize:modern?MULTIPART_CHUNK:UPLOAD_CHUNK,...(p.skipExistingId?{skipExistingId:p.skipExistingId}:{})})))});
   }
   if(url.pathname==='/api/upload-check'&&request.method==='GET'){
     const mime=url.searchParams.get('mime'),raw=url.searchParams.get('name')||'';
@@ -915,6 +955,8 @@ async function handleViewer(request, env, url) {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 60, 100));
     return json(await listObjects(env.IMAGE_BUCKET, owner, url.searchParams.get('cursor') || '', limit));
   }
+  const proof = /^\/api\/images\/([0-9a-f-]{36})\/offline-proof$/i.exec(url.pathname);
+  if(proof&&request.method==='GET'&&ID_RE.test(proof[1]))return offlineProof(env.IMAGE_BUCKET,owner,proof[1],url);
   const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/file)?$/i.exec(url.pathname);
   if (media) {
     const [, id] = media;

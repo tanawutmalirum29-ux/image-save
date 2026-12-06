@@ -5,6 +5,7 @@
 // All HTTP APIs and Android bridges are fixtures;
 // VaultOffline, its encryption, IndexedDB, and the application UI are real.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -54,7 +55,15 @@ const server = createServer(async (request, response) => {
         if (!body.ids?.length) return json(400, { error: 'Invalid IDs' });
         return json(200, { tickets: body.ids.map(id => { const item = items.find(item => item.id === id); return { id, size: item.sizeBytes, etag: '"fixture-etag"', exp: Math.floor(Date.now() / 1000) + 3600, ticket: 'fixture-ticket-never-used-on-network' }; }) });
       }
-      if (url.pathname === '/api/upload-tickets') return json(200, { tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2 })) });
+      const existingName=name=>items.find(item=>item.name.toLowerCase()===String(name).toLowerCase());
+      if(url.pathname==='/api/upload-check'){const item=existingName(url.searchParams.get('name'));return json(200,item?{duplicate:true,id:item.id,name:item.name}:{duplicate:false});}
+      if(/^\/api\/images\/[a-f0-9-]+\/offline-proof$/.test(url.pathname)){
+        const item=items.find(x=>url.pathname.includes(x.id));
+        if(!item)return json(404,{error:'Not found'});
+        if(Number(url.searchParams.get('size'))!==item.sizeBytes||url.searchParams.get('mime')!==item.mime)return json(409,{error:'ชื่อซ้ำ แต่ขนาดหรือชนิดไฟล์ไม่ตรงกับคลาวด์'});
+        return json(200,{item,offset:0,length:png.length,revision:'fixture-version',sha256:createHash('sha256').update(png).digest('hex')});
+      }
+      if (url.pathname === '/api/upload-tickets') return json(200, { ...(body.reuseOffline?{reuseOffline:true}:{}),tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2,...(body.reuseOffline&&existingName(file.name)?{skipExistingId:existingName(file.name).id}:{}) })) });
       if (/^\/api\/images\/[a-f0-9-]+\/file$/.test(url.pathname)) {
         if(scenario==='video'&&url.pathname.includes(items[0].id)){response.writeHead(200,{'content-type':'video/webm','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;}
         const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '');
@@ -89,7 +98,7 @@ async function fixture(width = 393, scenario = 'current') {
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:true,limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
-    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
+    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
       if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
       if (request.op === 'pause') { state.paused = request.paused; return { ok: true }; }
@@ -292,6 +301,46 @@ try {
       await page.locator('#showOfflineFiles').click();
       await page.waitForFunction(()=>document.querySelector('.offline-badge[data-ready=true]'));
       assert.equal(await page.locator('.offline-badge:visible').count(),1);assert.equal(await page.locator('.offline-badge:visible').innerText(),'✓');assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  for(const mode of ['uploadButton','backgroundUpload'])await check('restore-existing-offline-'+mode,async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      const item=items[0];const start=requests.length;
+      await page.locator('#toggleUpload').click();
+      await page.locator('#files').setInputFiles({name:item.name,mimeType:item.mime,buffer:png});
+      await page.locator('#'+mode).click();
+      await page.waitForFunction(id=>document.querySelector('[data-view="'+id+'"] [data-offline-status]')?.dataset.ready==='true',item.id);
+      const saved=await page.evaluate(async id=>({rows:await window.VaultOffline.list(),bytes:Array.from(new Uint8Array(await (await window.VaultOffline.blob(id,'image/png')).arrayBuffer())),calls:window.__nativeFixture.uploadCalls}),item.id);
+      assert.equal(saved.rows.length,1);assert.equal(saved.rows[0].id,item.id);assert.equal(saved.rows[0].pendingUpload,false);assert.deepEqual(saved.bytes,Array.from(png));assert.equal(saved.calls,0);
+      assert.ok(requests.slice(start).some(r=>r.path.endsWith('/offline-proof')));
+      assert.ok(!requests.slice(start).some(r=>r.path==='/api/images'&&r.method==='POST'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('same-name-different-bytes-not-offline',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      const item=items[0],different=Buffer.from(png);different[different.length-1]^=1;
+      await page.locator('#toggleUpload').click();
+      await page.locator('#files').setInputFiles({name:item.name,mimeType:item.mime,buffer:different});
+      await page.locator('#uploadButton').click();
+      await page.waitForFunction(()=>document.getElementById('uploadStatus').textContent.includes('เนื้อหาไม่ตรง'));
+      assert.equal(await page.evaluate(async()=> (await window.VaultOffline.list()).length),0);
+      assert.equal(await page.locator('.offline-badge:visible').count(),0);assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('mixed-native-selection-retains-picker-order-and-real-id',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      const item=items[0];
+      await page.locator('#toggleUpload').click();
+      await page.locator('#files').setInputFiles([{name:item.name,mimeType:item.mime,buffer:png},{name:'fixture-upload.png',mimeType:'image/png',buffer:png}]);
+      await page.locator('#backgroundUpload').click();
+      await page.waitForFunction(()=>document.getElementById('uploadStatus').textContent.includes('จำลองคิว Android ไม่พร้อม'));
+      const saved=await page.evaluate(async()=>({rows:await window.VaultOffline.list(),tickets:window.__nativeFixture.lastUpload}));
+      assert.equal(saved.tickets.length,2);assert.equal(saved.tickets[0].skipExistingId,item.id);assert.equal(saved.tickets[1].skipExistingId,undefined);
+      assert.equal(saved.rows.length,2);assert.equal(saved.rows.find(x=>x.id===item.id).pendingUpload,false);assert.equal(saved.rows.find(x=>x.id===saved.tickets[1].id).pendingUpload,true);assert.ok(!saved.rows.some(x=>x.id===saved.tickets[0].id));assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
   await check('native-upload-error-is-shown', async () => {

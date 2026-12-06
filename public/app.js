@@ -382,21 +382,86 @@
   function showQueue(){if(state.uploading){toast('กำลังเตรียมไฟล์');return;}openDialog('uploadQueueDialog');$('queueRows').replaceChildren();message('queueError');void refreshQueue();clearInterval(queueTimer);queueTimer=setInterval(()=>refreshQueue(),2000);}
   $('uploadQueue').onclick=showQueue;$('uploadQueueMenu').onclick=showQueue;$('queueRefresh').onclick=()=>refreshQueue();
   $('uploadQueueDialog').addEventListener('close',()=>{clearInterval(queueTimer);$('queueRows').replaceChildren();$('queueNetwork').textContent='';message('queueError');});
+  // Restore an encrypted offline copy only after every byte matches the
+  // existing cloud object. Name/size alone are not proof; use bounded SHA-256
+  // ranges so even old multipart media can be adopted without a full download.
+  const OFFLINE_PROOF_CHUNK=8*1024*1024;
+  async function reuseDuplicate(file,id,mime,epoch){
+    if(!prefs.keepUpload||!local.ready())return false;
+    if(typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))throw Error('ไม่ได้รับ ID ของไฟล์เดิม');
+    if(!file.size||file.size>local.MAX_FILE)throw Error('ไฟล์เกินขนาดออฟไลน์ 1 GiB');
+    let item,revision;
+    const active=()=>{if(epoch!==state.epoch||!state.signedIn||!local.ready())throw Error('แอปถูกล็อก');};
+    for(let offset=0;offset<file.size;offset+=OFFLINE_PROOF_CHUNK){
+      active();
+      const length=Math.min(OFFLINE_PROOF_CHUNK,file.size-offset);
+      message('uploadStatus','ตรวจสอบไฟล์เดิม '+file.name+' · '+Math.floor(offset*100/file.size)+'%');
+      const query=new URLSearchParams({offset:String(offset),size:String(file.size),mime,...(revision?{revision}:{})});
+      const proof=await api('/api/images/'+id+'/offline-proof?'+query);
+      active();
+      if(proof.item?.id!==id||proof.item.sizeBytes!==file.size||proof.item.mime!==mime||proof.offset!==offset||proof.length!==length||typeof proof.revision!=='string'||!proof.revision||(revision&&proof.revision!==revision)||!/^[a-f0-9]{64}$/.test(proof.sha256||''))throw Error('ข้อมูลยืนยันไฟล์เดิมไม่สมบูรณ์');
+      const digest=await crypto.subtle.digest('SHA-256',await file.slice(offset,offset+length).arrayBuffer());
+      active();
+      const hash=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+      if(hash!==proof.sha256)throw Error('ชื่อซ้ำ แต่เนื้อหาไม่ตรงกับไฟล์บนคลาวด์');
+      item=proof.item;revision=proof.revision;
+    }
+    active();
+    await local.save({...item,pendingUpload:false},file,(n,total)=>message('uploadStatus','เก็บสำเนาออฟไลน์ '+file.name+' · '+Math.round(n*100/total)+'%'));
+    active();
+    return true;
+  }
   $('backgroundUpload').onclick=async()=>{
     if(!window.VaultUpload||state.uploading||!state.files.length)return;
     const epoch=state.epoch;state.uploading=true;lockDialog('uploadPanel',true);for(const id of ['backgroundUpload','uploadButton','files','uploadAlbum','cancelUpload','uploadQueue'])$(id).disabled=true;message('uploadStatus','กำลังเตรียมคิวอัปโหลด…');
     try{
-      const files=state.files.map(f=>({name:f.name,mime:fileType(f),size:f.size}));
+      const selected=[...state.files],files=selected.map(f=>({name:f.name,mime:fileType(f),size:f.size}));
       const net=await syncNativePolicy();if(epoch!==state.epoch)throw Error('แอปถูกล็อก');
       const uploadCap=net.wifi?prefs.wifiUp:prefs.mobileUp;if(uploadCap>0&&!net.limiter)throw Error('แอปรุ่นนี้ยังจำกัดอัปโหลดไม่ได้ · อัปเดต APK หรือเลือกเต็มความเร็ว');
       if(uploadCap>0&&files.reduce((n,f)=>n+f.size,0)/uploadCap/1000>19800&&!await askConfirm('ที่ความเร็ว '+uploadCap+' KB/s งานอาจเกินเวลาพื้นหลัง 6 ชั่วโมง ต้องเพิ่มความเร็วระหว่างทำงานหรือใช้ Wi-Fi ต้องการเริ่มหรือไม่?'))throw Error('ยังไม่ได้ส่งเข้าคิว');
       if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อก');
       if(modernAndroid()&&!expandedAndroid()&&files.some(f=>f.size>ALPHA7_NATIVE_MAX))throw Error('อัปเดตแอป Android เป็น alpha.8 ขึ้นไปสำหรับไฟล์ขนาดนี้ หรือใช้การอัปโหลดหน้าเว็บ');
-      const data=await api('/api/upload-tickets',{method:'POST',body:JSON.stringify({album:$('uploadAlbum').value,files,protocol:modernAndroid()?2:1})});
-      if(epoch!==state.epoch) return;
-      let kept=0,missed=0;if(prefs.keepUpload&&local.ready()){for(const [i,t] of data.tickets.entries()){if(epoch!==state.epoch)throw Error('แอปถูกล็อก');try{if(!t.id)throw Error('เซิร์ฟเวอร์ยังไม่รองรับ');await local.save({id:t.id,name:t.name||files[i].name,mime:t.mime,sizeBytes:t.size,createdAt:t.createdAt||Date.now(),pendingUpload:true},state.files[i],(n,total)=>message('uploadStatus','เก็บสำเนา '+(i+1)+'/'+files.length+' · '+Math.round(n*100/total)+'%'));kept++;}catch{missed++;}}await readLocal();updateBadges();}
-      if(epoch!==state.epoch)throw Error('แอปถูกล็อก');message('uploadStatus','ส่งงานไปยัง Android…');await nativeRequest(window.VaultUpload,{tickets:data.tickets.map((t,i)=>({...t,name:files[i].name}))});netCache=null;
-      if(epoch===state.epoch){$('files').value='';setFiles([]);closeDialog('uploadPanel');toast('ส่งเข้าคิวแล้ว · เก็บออฟไลน์ '+kept+' ไฟล์'+(missed?' · เก็บไม่สำเร็จ '+missed+' ไฟล์':'')+' · อย่าลบต้นฉบับจนกว่าคิวสำเร็จ');}
+      const data=await api('/api/upload-tickets',{method:'POST',body:JSON.stringify({album:$('uploadAlbum').value,files,protocol:modernAndroid()?2:1,reuseOffline:true})});
+      if(epoch!==state.epoch)return;
+      if(!Array.isArray(data.tickets)||data.tickets.length!==files.length)throw Error('จำนวนคิวไม่ตรงกับไฟล์ที่เลือก');
+      // On an older Worker, allow ordinary new-file uploads, but do not create
+      // a provisional offline ID for a known duplicate or risk uploading it.
+      if(data.reuseOffline!==true){
+        for(const f of files){
+          const check=await api('/api/upload-check?'+new URLSearchParams({name:f.name,mime:f.mime}));
+          if(check.duplicate)throw Error('เซิร์ฟเวอร์ยังไม่รองรับนำไฟล์ซ้ำกลับมาออฟไลน์ · กรุณาอัปเดตเซิร์ฟเวอร์หรือใช้การอัปโหลดปกติ');
+        }
+      }
+      let kept=0,restored=0,skipped=0,missed=0;const warnings=[];
+      for(const [i,t] of data.tickets.entries()){
+        if(epoch!==state.epoch)throw Error('แอปถูกล็อก');
+        if(t.skipExistingId){
+          skipped++;
+          try{if(await reuseDuplicate(selected[i],t.skipExistingId,files[i].mime,epoch))restored++;}
+          catch(e){warnings.push(files[i].name+': '+e.message);}
+          continue;
+        }
+        if(prefs.keepUpload&&local.ready()){
+          try{if(!t.id)throw Error('เซิร์ฟเวอร์ยังไม่รองรับ');await local.save({id:t.id,name:t.name||files[i].name,mime:t.mime,sizeBytes:t.size,createdAt:t.createdAt||Date.now(),pendingUpload:true},selected[i],(n,total)=>message('uploadStatus','เก็บสำเนา '+(i+1)+'/'+files.length+' · '+Math.round(n*100/total)+'%'));kept++;}
+          catch(e){missed++;warnings.push(files[i].name+': '+e.message);}
+        }
+      }
+      if(epoch!==state.epoch)throw Error('แอปถูกล็อก');
+      await readLocal();updateBadges();
+      if(restored){invalidateGallery();await load(true);}
+      if(epoch!==state.epoch)throw Error('แอปถูกล็อก');
+      if(skipped<files.length){
+        message('uploadStatus','ส่งงานไปยัง Android…');
+        // Keep the full ticket array in the original picker order. Signed skip
+        // tickets are no-op jobs; the existing native bridge needs no APK change.
+        await nativeRequest(window.VaultUpload,{tickets:data.tickets.map((t,i)=>({...t,name:files[i].name}))});netCache=null;
+      }
+      if(epoch===state.epoch){
+        $('files').value='';setFiles([]);
+        const summary='ส่งเข้าคิว '+(files.length-skipped)+' · ข้ามไฟล์ซ้ำ '+skipped+' · กู้คืนออฟไลน์ '+restored+' · เก็บสำเนารออัปโหลด '+kept+(missed?' · เก็บไม่สำเร็จ '+missed:'');
+        if(warnings.length)message('uploadStatus',summary+'\n'+warnings.join('\n')+'\nกรุณาเก็บต้นฉบับไว้');
+        else{closeDialog('uploadPanel');toast(summary+(kept?' · อย่าลบต้นฉบับจนกว่าคิวสำเร็จ':''));}
+      }
     }catch(e){if(epoch===state.epoch)message('uploadStatus',e.message);}
     finally{state.uploading=false;lockDialog('uploadPanel',false);for(const id of ['files','uploadAlbum','cancelUpload','uploadQueue'])$(id).disabled=false;$('backgroundUpload').disabled=!state.files.length||!window.VaultUpload;$('uploadButton').disabled=!state.files.length;}
   };
@@ -429,7 +494,8 @@
     e.preventDefault();if(state.uploading||!state.files.length)return;
     const files=[...state.files],album=$('uploadAlbum').value,epoch=state.epoch;state.uploading=true;lockDialog('uploadPanel',true);
     for(const id of ['files','uploadAlbum','uploadButton','backgroundUpload','uploadQueue','cancelUpload','logout'])$(id).disabled=true;
-    const progress=$('uploadProgress');progress.max=files.length;progress.value=0;hidden('uploadProgress',false);let ok=0,skipped=0,failed=[],retry=[],kept=0,localWarnings=[];
+    const progress=$('uploadProgress');progress.max=files.length;progress.value=0;hidden('uploadProgress',false);let ok=0,skipped=0,failed=[],retry=[],kept=0,restored=0,localWarnings=[];
+    const adopt=async(file,mime,result)=>{skipped++;try{if(await reuseDuplicate(file,result.id,mime,epoch)){kept++;restored++;}}catch(err){localWarnings.push(file.name+': '+err.message);}};
     try{
       for(const [i,file] of files.entries()){
         if(epoch!==state.epoch||!state.signedIn)break;
@@ -438,14 +504,14 @@
           const mime=fileType(file);if(!['image/png','image/jpeg','image/webp','video/mp4','video/webm','video/quicktime'].includes(mime))throw Error('ไม่รองรับชนิดไฟล์');
           if(!Number.isSafeInteger(file.size)||file.size<1)throw Error('ขนาดไฟล์ไม่ถูกต้อง');
           const check=await api('/api/upload-check?'+new URLSearchParams({name:file.name,mime}));
-          if(check.duplicate){skipped++;progress.value=i+1;continue;}
+          if(check.duplicate){await adopt(file,mime,check);progress.value=i+1;continue;}
           const result=file.size>LEGACY_MAX?await uploadLargeWeb(file,mime,album,epoch):await api('/api/images'+(album?'?album='+encodeURIComponent(album):''),{method:'POST',body:file,headers:{'content-type':mime,'x-image-name':encodeURIComponent(file.name)}});
-          if(result.duplicate)skipped++;else{ok++;if(prefs.keepUpload&&local.ready()&&epoch===state.epoch){try{if(!result.id)throw Error('ไม่ได้รับ ID ไฟล์');await local.save({id:result.id,name:result.name||file.name,mime,sizeBytes:file.size,createdAt:result.createdAt||Date.now(),archivedAt:result.archivedAt||0},file,(n,total)=>message('uploadStatus','เก็บสำเนาจากเครื่อง '+file.name+' · '+Math.round(n*100/total)+'%'));kept++;}catch(err){localWarnings.push(file.name+': '+err.message);}}}if(result.warning)failed.push(file.name+': '+result.warning);
+          if(result.duplicate)await adopt(file,mime,result);else{ok++;if(prefs.keepUpload&&local.ready()&&epoch===state.epoch){try{if(!result.id)throw Error('ไม่ได้รับ ID ไฟล์');await local.save({id:result.id,name:result.name||file.name,mime,sizeBytes:file.size,createdAt:result.createdAt||Date.now(),archivedAt:result.archivedAt||0},file,(n,total)=>message('uploadStatus','เก็บสำเนาจากเครื่อง '+file.name+' · '+Math.round(n*100/total)+'%'));kept++;}catch(err){localWarnings.push(file.name+': '+err.message);}}}if(result.warning)failed.push(file.name+': '+result.warning);
         }catch(e){failed.push(file.name+': '+e.message);retry.push(file);}
         progress.value=i+1;
       }
       if(epoch===state.epoch&&state.signedIn){$('files').value='';setFiles(retry);message('uploadStatus','บันทึกสำเร็จ '+ok+'/'+files.length+' · ข้ามไฟล์ซ้ำ '+skipped+(failed.length?'\n'+failed.join('\n'):''));
-        if(ok)invalidateGallery();await readLocal().catch(()=>{});await load(true);await loadStorage();if(localWarnings.length){message('uploadStatus','อัปโหลดสำเร็จ '+ok+' · พร้อมออฟไลน์ '+kept+' · ไม่ได้เก็บสำเนา:\n'+localWarnings.join('\n')+'\nกรุณาเก็บต้นฉบับไว้'+(failed.length?'\n'+failed.join('\n'):''));}else if(!failed.length){closeDialog('uploadPanel');toast('อัปโหลดสำเร็จ '+ok+' · พร้อมออฟไลน์ '+kept+' · ข้ามไฟล์ซ้ำ '+skipped);}}
+        if(ok||restored)invalidateGallery();await readLocal().catch(()=>{});await load(true);await loadStorage();const summary='อัปโหลดสำเร็จ '+ok+' · พร้อมออฟไลน์ '+kept+' · ข้ามไฟล์ซ้ำ '+skipped+' · กู้คืนออฟไลน์ '+restored;if(localWarnings.length){message('uploadStatus',summary+' · ไม่ได้เก็บสำเนา:\n'+localWarnings.join('\n')+'\nกรุณาเก็บต้นฉบับไว้'+(failed.length?'\n'+failed.join('\n'):''));}else if(!failed.length){closeDialog('uploadPanel');toast(summary);}}
     }finally{state.uploading=false;lockDialog('uploadPanel',false);for(const id of ['files','uploadAlbum','cancelUpload','uploadQueue','logout'])$(id).disabled=false;$('uploadButton').disabled=!state.files.length;$('backgroundUpload').disabled=!state.files.length||!window.VaultUpload;}
   };
   async function showImage(id){
