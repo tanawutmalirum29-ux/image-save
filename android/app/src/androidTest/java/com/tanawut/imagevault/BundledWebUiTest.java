@@ -62,6 +62,8 @@ public final class BundledWebUiTest {
             awaitTrue("document.querySelector('#offlineSettingsDialog .settings-body').scrollTop>0","Settings body did not scroll",5000);
             // The long settings body must not push Save or Close outside the mobile viewport.
             geometry(".settings-header [data-close=offlineSettingsDialog]");
+            // Wait for the programmatic scroll to settle before sending a real tap.
+            SystemClock.sleep(250);
             tap("#saveOfflineSettings");
             awaitTrue("!document.getElementById('offlineSettingsDialog').open","Save did not close settings",10000);
 
@@ -145,7 +147,7 @@ public final class BundledWebUiTest {
             SystemClock.sleep(100);
         }while(SystemClock.uptimeMillis()<end);
         String state=evaluate("JSON.stringify({url:location.href,ready:document.readyState,fixture:window.__fixtureLogin,"
-            +"loginError:document.getElementById('loginError')?.textContent,settingsError:document.getElementById('offlineSettingsStatus')?.textContent})");
+            +"loginError:document.getElementById('loginError')?.textContent,settingsError:document.getElementById('offlineSettingsStatus')?.textContent,saveDisabled:document.getElementById('saveOfflineSettings')?.disabled,settingsBusy:document.getElementById('offlineSettingsDialog')?.dataset.busy,mobileDown:document.getElementById('mobileDown')?.value,toast:document.getElementById('toastText')?.textContent})");
         fail(message+"; last="+last+"; page="+state);
     }
 

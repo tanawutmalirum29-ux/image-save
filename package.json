@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "npm run prepare:web && wrangler deploy",
+    "deploy": "wrangler deploy",
     "test": "node --test test/*.test.js",
     "prepare:web": "node scripts/stamp-web.mjs"
   },

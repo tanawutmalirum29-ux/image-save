@@ -9,4 +9,5 @@
   Cache-Control: no-cache
 /manifest.webmanifest
   Cache-Control: no-cache
-  
+/__vault_update__/*/manifest.json
+  Cache-Control: no-cache, must-revalidate

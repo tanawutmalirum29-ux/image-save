@@ -5,6 +5,9 @@ on:
     paths:
       - 'android/**'
       - 'public/**'
+      - 'src/**'
+      - 'wrangler.toml'
+      - 'package.json'
       - 'scripts/**'
       - 'test/**'
       - '.github/workflows/android-build.yml'
@@ -13,6 +16,8 @@ on:
     paths:
       - 'public/**'
       - 'src/**'
+      - 'wrangler.toml'
+      - 'package.json'
       - 'scripts/**'
       - 'test/**'
       - 'android/**'
@@ -64,6 +69,13 @@ jobs:
         run: |
           npm install --no-save --package-lock=false playwright@1.62.1
           UI_CHROME_PATH="$(command -v google-chrome)" UI_SMOKE_ARTIFACTS="$RUNNER_TEMP/vault-ui" node test/ui-smoke.mjs
+      - name: Verify Cloudflare Worker deployment bundle
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npx --no-install wrangler deploy --dry-run --outdir "$RUNNER_TEMP/vault-worker"
+          VERSION_CODE=$(sed -n 's/^VERSION_CODE=//p' android/version.properties)
+          test -s "public/__vault_update__/$VERSION_CODE/manifest.json"
       - name: Upload UI verification screenshots
         if: always()
         uses: actions/upload-artifact@v4

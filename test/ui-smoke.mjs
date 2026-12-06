@@ -87,7 +87,7 @@ async function fixture(width = 393, scenario = 'current') {
   await context.addInitScript(() => {
     const state = window.__nativeFixture = { started: 0, running: false, paused: false, jobs: [], uploadCalls: 0 };
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
-    window.VaultNetwork = bridge(() => ({ ok: true, wifi: true, limiter: true, uploading: false, uploadRate: 0 }));
+    window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:true,limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
@@ -162,8 +162,11 @@ try {
       await page.locator('#prefKeepUpload').uncheck();
       await page.locator('[name=offlineNetwork][value=all]').check();
       for (const [id, value] of Object.entries({ mobileDown: '45', mobileUp: '17', wifiDown: '250', wifiUp: '75' })) await page.locator('#' + id).fill(value);
+      await page.evaluate(()=>{window.__nativeFixture.slowRates=true;});
       await page.locator('#saveOfflineSettings').click();
-      await page.waitForFunction(() => !document.getElementById('offlineSettingsDialog').open);
+      await page.waitForFunction(() => !document.getElementById('offlineSettingsDialog').open, null, {timeout:2000});
+      await page.waitForFunction(()=>window.__nativeFixture.lastRates?.mobileDown===45);
+      await page.evaluate(()=>{window.__nativeFixture.slowRates=false;});
       await page.locator('#offlineSettings').click();
       await page.waitForFunction(() => document.getElementById('mobileDown').value === '45');
       assert.equal(await page.locator('#prefAuto').isChecked(), true);

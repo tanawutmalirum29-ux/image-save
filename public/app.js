@@ -726,7 +726,21 @@
     finally{if(loadId===settingsLoadId)dialog.removeAttribute('aria-busy');}
   }
   $('offlineSettings').onclick=openOfflineSettings;$('serverUpdateDetails').onclick=openOfflineSettings;
-  $('saveOfflineSettings').onclick=async()=>{const b=$('saveOfflineSettings');b.disabled=true;try{prefs=await local.setSettings({cover:$('prefCover').checked,auto:$('prefAuto').checked,background:!window.VaultDownload&&$('prefBackground').checked,nativeBackground:window.VaultDownload?$('prefBackground').checked:prefs.nativeBackground,keepUpload:$('prefKeepUpload').checked,network:document.querySelector('[name=offlineNetwork]:checked')?.value,limit:Number($('prefLimit').value),parallel:$('prefParallel').checked,...readRates()});if(autoBusy&&!prefs.auto)autoController?.abort();let nativeOK=true;try{await syncNativePolicy();}catch{nativeOK=false;}autoNotice='';offlineSummary();closeDialog('offlineSettingsDialog');toast(nativeOK?'บันทึกการตั้งค่าแล้ว':'บันทึกในเว็บแล้ว · ยังส่งค่าไป Android ไม่สำเร็จ');void autoDownload();}catch(err){message('offlineSettingsStatus',err.message);}finally{b.disabled=false;}};
+  $('saveOfflineSettings').onclick=async()=>{
+    const b=$('saveOfflineSettings'),epoch=state.epoch;
+    if(b.disabled)return;
+    b.disabled=true;lockDialog('offlineSettingsDialog',true);
+    try{
+      prefs=await local.setSettings({cover:$('prefCover').checked,auto:$('prefAuto').checked,background:!window.VaultDownload&&$('prefBackground').checked,nativeBackground:window.VaultDownload?$('prefBackground').checked:prefs.nativeBackground,keepUpload:$('prefKeepUpload').checked,network:document.querySelector('[name=offlineNetwork]:checked')?.value,limit:Number($('prefLimit').value),parallel:$('prefParallel').checked,...readRates()});
+      if(epoch!==state.epoch)return;
+      if(autoBusy&&!prefs.auto)autoController?.abort();
+      autoNotice='';offlineSummary();closeDialog('offlineSettingsDialog');toast('บันทึกการตั้งค่าแล้ว');
+      // The local transaction has completed. Do not hold the settings dialog open
+      // while the native bridge or earlier queued network queries are slow.
+      void syncNativePolicy().then(()=>{if(epoch===state.epoch&&state.signedIn)void autoDownload();}).catch(()=>{if(epoch===state.epoch&&state.signedIn){toast('บันทึกในเว็บแล้ว · ยังส่งค่าไป Android ไม่สำเร็จ');void autoDownload();}});
+    }catch(err){if(epoch===state.epoch)message('offlineSettingsStatus',err.message);}
+    finally{lockDialog('offlineSettingsDialog',false);b.disabled=false;}
+  };
   $('persistLocal').onclick=async()=>{try{const ok=await navigator.storage?.persist?.();await settingsMeter();message('offlineSettingsStatus',ok?'เปิดการเก็บข้อมูลถาวรแล้ว':'อุปกรณ์ไม่อนุญาตหรือยังไม่รองรับ');}catch(err){message('offlineSettingsStatus',err.message);}};
   $('showOfflineFiles').onclick=async()=>{closeDialog('offlineSettingsDialog');state.album=localAlbum;onlyReady=false;$('onlyReady').checked=false;await readLocal();drawAlbums();await load(true);};
   $('clearPartials').onclick=()=>{if(state.syncing){toast('พักดาวน์โหลดก่อนลบส่วนที่ยังไม่เสร็จ');return;}action({title:'ลบส่วนดาวน์โหลดที่ยังไม่เสร็จ?',text:'ไฟล์ที่พร้อมออฟไลน์และไฟล์บนคลาวด์จะไม่ถูกลบ หากเริ่มดาวน์โหลดอีกครั้งจะเริ่มจากต้นไฟล์',button:'ลบส่วนที่ค้าง',danger:true,run:async()=>{if(state.syncing||nativeTask)throw Error('กำลังดาวน์โหลด กรุณาพักก่อน');if(window.VaultDownload){await downloadNativeCall({op:'clear'});for(const job of await local.nativeJobs())await local.deleteNativeJob(job.item.id);nativePending.clear();nativeQueueRunning=false;nativePaused=false;}await local.clearPartials();await settingsMeter();toast('ลบส่วนดาวน์โหลดที่ค้างแล้ว');}});};
