@@ -448,7 +448,7 @@ test('capabilities reports background download support only to an authenticated 
   const res=await worker.fetch(req('/api/capabilities','GET',null,{cookie}),e);
   assert.equal(res.status,200);
   assert.match(res.headers.get('cache-control'),/no-store/);
-  assert.deepEqual(await res.json(),{version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
+  assert.deepEqual(await res.json(),{version:'1.0.0-alpha.15',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true,thumbnails:false}});
   const probe=await worker.fetch(req('/api/download-tickets','POST',JSON.stringify({ids:[]}),{cookie}),e);
   assert.equal(probe.status,400);
   assert.deepEqual(await probe.json(),{error:'Invalid IDs'});
