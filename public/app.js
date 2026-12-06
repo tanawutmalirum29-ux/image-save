@@ -183,7 +183,7 @@
       const request=async(path,options={})=>{const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),5000);try{const res=await fetch(path,{cache:'no-store',credentials:'same-origin',...options,signal:ctrl.signal});return {status:res.status,ok:res.ok,data:await res.json().catch(()=>null)};}finally{clearTimeout(timer);}};
       try{
         const res=await request('/api/capabilities');
-        if(res.ok&&typeof res.data?.features?.backgroundDownloads==='boolean')next={backgroundDownloads:res.data.features.backgroundDownloads,version:String(res.data.version||'').slice(0,80)};
+        if(res.ok&&typeof res.data?.features?.backgroundDownloads==='boolean')next={backgroundDownloads:res.data.features.backgroundDownloads,thumbnails:res.data.features.thumbnails===true,version:String(res.data.version||'').slice(0,80)};
         else if(res.status===404||res.status===405){
           // Alpha.13 predates /capabilities. An empty batch cannot create tickets
           // or write files, but its exact validation response identifies support.
@@ -234,7 +234,7 @@
     const job=(async()=>{
       let url='',bitmap;
       try{
-        const item=state.items.find(x=>x.id===id)||catalog?.map.get(id),disk=await savedCover(id,key);if(disk){if(epoch!==state.epoch)throw Error('Locked');covers.put(key,disk);return disk;}let blob;if(localIds.has(id))blob=await local.blob(id,item.mime);else{if(localView())throw Error('ไม่มีภาพปกในเครื่อง');const response=await fetch(imgURL(id)+'/file',{cache:'no-store',credentials:'same-origin',signal:controller.signal});if(!response.ok)throw Error('โหลดภาพไม่สำเร็จ');blob=await response.blob();}if(epoch!==state.epoch||!state.signedIn)throw Error('Locked');
+        const item=state.items.find(x=>x.id===id)||catalog?.map.get(id),disk=await savedCover(id,key);if(disk){if(epoch!==state.epoch)throw Error('Locked');covers.put(key,disk);return disk;}let blob;if(localIds.has(id))blob=await local.blob(id,item.mime);else{if(localView())throw Error('ไม่มีภาพปกในเครื่อง');const options={cache:'no-store',credentials:'same-origin',signal:controller.signal};let response;if(serverCapabilities?.thumbnails===true){try{response=await fetch(imgURL(id)+'/thumbnail',options);if(!response.ok||!response.headers.get('content-type')?.startsWith('image/webp')){await response.body?.cancel().catch(()=>{});response=null;}}catch(error){if(controller.signal.aborted)throw error;}}if(!response)response=await fetch(imgURL(id)+'/file',options);if(!response.ok)throw Error('โหลดภาพไม่สำเร็จ');blob=await response.blob();}if(epoch!==state.epoch||!state.signedIn)throw Error('Locked');
         if(typeof createImageBitmap==='function')try{bitmap=await createImageBitmap(blob);}catch{}
         if(!bitmap){url=URL.createObjectURL(blob);bitmap=new Image();bitmap.src=url;await bitmap.decode();}
         const width=bitmap.width,height=bitmap.height,scale=Math.min(1,384/Math.max(width,height));

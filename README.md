@@ -164,3 +164,9 @@ The alpha.14 build also provides `ImageVault-alpha14.apk`, an independent previe
 - Full-file offline check mark only, clean video covers, app-owned selections and confirmations, and an app-styled native upload queue.
 - HTML5 decoding with app controls and immersive Android fullscreen; secure locking and encrypted offline storage are preserved.
 - CI builds a separately installable Image Vault 15 preview; it does not migrate the private storage of earlier previews. Keep previous installations and offline copies until verified. Production updates still require the original release signing key.
+
+### Optional server thumbnails and storage reporting
+
+The existing encrypted local cover cache and offline originals are unchanged. The authenticated `/api/images/:id/thumbnail` and `/internal/v1/users/:owner/images/:id/thumbnail` routes can return 256px WebP still-image previews. The web gallery uses them only when the server advertises support and falls back to the original image if a thumbnail is unavailable. Existing installed alpha.15 APKs retain their original bundled cover behavior and remain compatible. No public or plaintext persistent cache is introduced.
+
+Transformations are disabled by default. Before explicitly enabling them, confirm Cloudflare Images availability, quotas and charges, add `[images]` / `binding = "IMAGES"` to the deployment configuration, and set `VAULT_THUMBNAILS_ENABLED=true`. The original download API remains available without the binding. Storage reports reuse a display-only usage estimate for up to 60 seconds; every quota decision uses a fresh R2 scan. Writes and expiry cleanup invalidate the estimate. Do not use the display estimate to approve uploads.

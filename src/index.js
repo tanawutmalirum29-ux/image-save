@@ -264,6 +264,32 @@ function contentResponse(object, download = false, range = null, displayName = '
 }
 
 
+// Optional owner-enabled Cloudflare image transformations. Authorization and
+// original object lookup happen in the existing viewer/service routes.
+function thumbnailsEnabled(env) {
+  return !!env.IMAGES && String(env.VAULT_THUMBNAILS_ENABLED||'').toLowerCase()==='true';
+}
+async function readThumbnail(env,key) {
+  if(!key)return json({error:'ไม่พบไฟล์'},404);
+  if(!thumbnailsEnabled(env))return json({error:'ภาพย่อยังไม่พร้อม'},503);
+  const object=await env.IMAGE_BUCKET.get(key);
+  if(!object)return json({error:'ไม่พบไฟล์'},404);
+  if(!IMAGE_TYPES.has(itemFromObject(object).mime)){
+    try{await object.body?.cancel();}catch{}
+    return json({error:'รองรับภาพนิ่งเท่านั้น'},415);
+  }
+  try{
+    const output=await env.IMAGES.input(object.body).transform({width:256,height:256,fit:'scale-down'}).output({format:'image/webp',quality:72});
+    const response=output.response();
+    if(!response.ok)return json({error:'สร้างภาพย่อไม่สำเร็จ'},502);
+    return new Response(response.body,{headers:{
+      'content-type':'image/webp','cache-control':'private, no-store',
+      'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin',
+      'referrer-policy':'no-referrer','x-frame-options':'DENY','content-security-policy':"default-src 'none'; sandbox"
+    }});
+  }catch{return json({error:'สร้างภาพย่อไม่สำเร็จ'},502);}
+}
+
 async function readMedia(bucket,key,request,download,displayName='') {
   if (!key) return json({error:'ไม่พบไฟล์'},404);
   const raw=request.headers.get('range');
@@ -426,11 +452,15 @@ async function handleInternal(request, env, url) {
     const usedBytes=await env.storageUsage();
     return json(storageInfo(env,usedBytes));
   }
-  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
+  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36})(?:\/(file|thumbnail))?)?$/i.exec(url.pathname);
   if (!match) return json({ error: 'Not found' }, 404);
   const [, userId, id] = match;
   if(String(env.VAULT_SERVICE_OWNER_ONLY||'').toLowerCase()==='true'&&userId!==await viewerOwner(env))return json({error:'Service owner not allowed'},403);
   if (id && !ID_RE.test(id)) return json({error:'Invalid ID'},400);
+  if(match[3]==='thumbnail'){
+    if(request.method!=='GET')return json({error:'Method not allowed'},405);
+    return readThumbnail(env,await getObjectKey(env.IMAGE_BUCKET,userId,id));
+  }
   const isList = !id;
   if (isList && request.method === 'GET') {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
@@ -849,7 +879,7 @@ async function handleViewer(request, env, url) {
   const owner = await viewerOwner(env);
   if(url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/'))return handleProjects(request,env,url,owner);
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ loggedIn: true });
-  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.14',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true}});
+  if (url.pathname === '/api/capabilities' && request.method === 'GET') return json({version:'1.0.0-alpha.15',features:{backgroundDownloads:true,backgroundUploads:true,offlineLibrary:true,thumbnails:thumbnailsEnabled(env)}});
   if (url.pathname === '/api/storage' && request.method === 'GET') {
     const usedBytes=await env.storageUsage();
     return json(storageInfo(env,usedBytes));
@@ -915,10 +945,14 @@ async function handleViewer(request, env, url) {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 60, 100));
     return json(await listObjects(env.IMAGE_BUCKET, owner, url.searchParams.get('cursor') || '', limit));
   }
-  const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/file)?$/i.exec(url.pathname);
+  const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/(file|thumbnail))?$/i.exec(url.pathname);
   if (media) {
     const [, id] = media;
     if(!ID_RE.test(id))return json({error:'Not found'},404);
+    if(media[2]==='thumbnail'){
+      if(request.method!=='GET')return json({error:'Method not allowed'},405);
+      return readThumbnail(env,await getObjectKey(env.IMAGE_BUCKET,owner,id));
+    }
     if(request.method==='PATCH'&&url.pathname==='/api/images/'+id){
       const key=await getObjectKey(env.IMAGE_BUCKET,owner,id);
       const object=key&&await env.IMAGE_BUCKET.get(key);
@@ -1026,6 +1060,7 @@ export class VaultQuota {
     const raw=this.env.IMAGE_BUCKET;
     if(!raw)return json({error:'R2 bucket binding is missing'},503);
     if(new URL(request.url).hostname==='vault-cleanup.internal'){
+      this.report=null;
       let cursor;const now=Math.floor(Date.now()/1000);
       do{const page=await raw.list({prefix:'pending-uploads/',limit:1000,...(cursor?{cursor}:{})});
         const expired=page.objects.filter(o=>Number(o.key.split('/')[1])<=now).map(o=>o.key);
@@ -1046,10 +1081,20 @@ export class VaultQuota {
       return json({ok:true});
     }
     let used;
-    const storageUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
+    const url=new URL(request.url);
+    const reporting=request.method==='GET'&&['/api/storage','/internal/v1/storage'].includes(url.pathname);
+    if(!reporting)this.report=null;
+    // Display-only estimate, never used to approve or reserve a write.
+    const freshUsage=async()=>{if(used===undefined)used=await bucketUsage(raw);return used;};
+    const storageUsage=async()=>{
+      if(reporting&&this.report?.until>Date.now())return this.report.bytes;
+      const bytes=await freshUsage();
+      if(reporting)this.report={bytes,until:Date.now()+60_000};
+      return bytes;
+    };
     const checkQuota=async bytes=>{
       if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('Invalid write size');
-      if(bytes>storageLimit(this.env)-(await storageUsage()))throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอสำหรับการอัปโหลด');
+      if(bytes>storageLimit(this.env)-(await freshUsage()))throw new QuotaExceeded('พื้นที่คลังไม่เพียงพอสำหรับการอัปโหลด');
     };
     const bucket={
       get:(...args)=>raw.get(...args),head:(...args)=>raw.head(...args),list:(...args)=>raw.list(...args),
@@ -1064,7 +1109,6 @@ export class VaultQuota {
       }
     };
     const env={...this.env,IMAGE_BUCKET:bucket,rawMultipartBucket:raw,checkQuota,storageUsage};
-    const url=new URL(request.url);
     try {
       if(url.pathname.startsWith('/internal/'))return await handleInternal(request,env,url);
       if(url.pathname.startsWith('/api/'))return await handleViewer(request,env,url);
