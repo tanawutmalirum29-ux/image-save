@@ -28,10 +28,14 @@ const png = await readFile(join(publicDir, 'icon-192.png'));
 // Six-second synthetic blue VP8 frame sequence, generated with FFmpeg; no external media.
 const webm=Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAOrEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggOV7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAt3AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI+Zh++ZtzuGmcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QT3kNV4JCwgWC6gUCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WI+Zh++ZtzuGlnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA2LjAwMDAwMDAwMAAfQ7Z1QbPngQCjxoEAAIDwAwCdASpgAEAAAEcIhYWIhYSIAgICdaoD+AIGwSzT6hw4cOHDhw4ZAP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjloEBTQDRAQABEBAAGAAYWC/0AAiFKACjloECmwDRAQABEBAAGAAYWC/0AAiFKACjloED6ADRAQABEBAAGAAYWC/0AAiFKACjloEFNQDRAQABEBAAGAAYWC/0AAiFKACjloEGgwDRAQABEBAAGAAYWC/0AAiFKACjloEH0ADRAQABEBAAGAAYWC/0AAiFKACjloEJHQDRAQABEBAUYABhYL/QACIUoACjloEKawDRAQABEBAAGAAYWC/0AAiFKACjloELuADRAQABEBAAGAAYWC/0AAiFKACjloENBQDRAQABEBAAGAAYWC/0AAiFKACjloEOUwDRAQABEBAAGAAYWC/0AAiFKACjloEPoADRAQABEBAAGAAYWC/0AAiFKACjloEQ7QDRAQABEBAAGAAYWC/0AAiFKACjloESOwDRAQABEBAAGAAYWC/0AAiFKACjloETiADRAQABEBAAGAAYWC/0AAiFKAAfQ7Z1tOeCFNWjloEAAADRAQABEBAAGAAYWC/0AAiFKACjloEBTgDRAQABEBAAGAAYWC/0AAiFKAAcU7trkbuPs4EAt4r3gQHxggGj8IED','base64');
 const password = 'fixture-password-only';
+const activeUiVersion = /name="vault-ui-version" content="(\d+)"/.exec(await readFile(join(publicDir, 'index.html'), 'utf8'))[1];
+const nextUiVersion = String(Number(activeUiVersion) + 1);
+const albumFixture = { id: '10000000-1111-4111-8111-000000000000', name: 'ภาพจากกองถ่ายและเบื้องหลัง' };
 const items = Array.from({ length: 75 }, (_, n) => {
   const i = 75 - n;
   return { id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `image-${String(i).padStart(3, '0')}.png`, mime: 'image/png', sizeBytes: png.length, createdAt: 1700000000000 + i * 60000, archivedAt: 1700000000000 + i * 60000 };
 });
+const emptyAlbum = { id: '20000000-1111-4111-8111-000000000000', name: 'อัลบั้มใหม่' };
 const requests = [];
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer(async (request, response) => {
@@ -46,9 +50,12 @@ const server = createServer(async (request, response) => {
       const body = raw ? JSON.parse(raw) : {};
       if (url.pathname === '/api/login') return json(body.password === password ? 200 : 401, { ok: body.password === password });
       if (url.pathname === '/api/logout') return json(200, { ok: true });
-      if (url.pathname === '/api/capabilities') return ['current','video'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
+      if (url.pathname === '/api/capabilities') return ['current','video','albums'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
       if (url.pathname === '/api/images') { const start = Number(url.searchParams.get('cursor') || 0); return json(200, { items: (scenario==='video'?items.map((item,i)=>i===0?{...item,name:'test-video.webm',mime:'video/webm',sizeBytes:webm.length}:item):items).slice(start,start + 40), cursor: start + 40 < items.length ? String(start + 40) : null }); }
-      if (url.pathname === '/api/albums') return json(200, { items: [], cursor: null });
+      if (url.pathname === '/api/albums') return json(200, { items: scenario === 'albums' ? [albumFixture, emptyAlbum] : [], cursor: null });
+      if (scenario === 'albums' && url.pathname === '/api/albums/' + albumFixture.id + '/members') return json(200, { ids: [items[0].id, items[2].id], cursor: null });
+      if (scenario === 'albums' && url.pathname === '/api/albums/' + emptyAlbum.id + '/members') return json(200, { ids: [], cursor: null });
+      if (scenario === 'albums' && url.pathname === '/api/projects') return json(200, { projects: [] });
       if (url.pathname === '/api/storage') return json(200, { usedBytes: png.length * items.length, limitBytes: 9990000000, remainingBytes: 9990000000 - png.length * items.length, reserveBytes: 0, maxUploadBytes: 9990000000 - png.length * items.length });
       if (url.pathname === '/api/download-tickets') {
         if (scenario === 'unsupported') return json(404, { error: 'Not found' });
@@ -94,12 +101,12 @@ const results = [];
 async function fixture(width = 393, scenario = 'current') {
   const context = await browser.newContext({ viewport: { width, height: width > 650 ? 900 : 780 }, serviceWorkers: 'block', userAgent: 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/145.0.0.0 Mobile Safari/537.36 ImageVaultAndroid/3', locale: 'th-TH' });
   await context.addCookies([{ name: 'smoke_scenario', value: scenario, url: origin }]);
-  await context.addInitScript(scenario => {
+  await context.addInitScript(({scenario, nextUiVersion}) => {
     const state = window.__nativeFixture = { started: 0, running: false, paused: false, jobs: [], uploadCalls: 0 };
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:!scenario.startsWith('ui-update-'),limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     if(scenario.startsWith('ui-update-')){
-      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-19')?'1.0.2':scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'21',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
+      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-19')?'1.0.2':scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:nextUiVersion,pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
@@ -110,7 +117,7 @@ async function fixture(width = 393, scenario = 'current') {
       if (request.op === 'status') return { ok: true, running: state.running, paused: state.paused, jobs: (request.jobs || []).map(job => ({ jobId: job.jobId, offset: job.start, active: state.running && state.jobs.some(j=>j.jobId===job.jobId), state: state.running && state.jobs.some(j=>j.jobId===job.jobId) ? 'กำลังดาวน์โหลด' : 'รอคิว', speed: 0 })) };
       return { ok: true };
     });
-  },scenario);
+  },{scenario, nextUiVersion});
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -245,6 +252,61 @@ try {
       assert.deepEqual(errors,[]);
       await page.screenshot({path:join(artifacts,'compact-'+width+'.png')});
     }finally{await context.close();}
+  });
+  await check('library-navigation-and-empty-filters', async () => {
+    const {context, page, errors} = await fixture(360, 'albums');
+    try {
+      const albums = page.locator('#albumPicker');
+      const storage = page.locator('#storageBox');
+      const albumTab = page.getByRole('button', {name: albumFixture.name, exact: true});
+      const openAlbums = () => albums.locator('summary').click();
+      assert.equal(await page.locator('#count').innerText(), '75', 'Summary covers the whole album');
+      assert.equal(await page.locator('#grid .photo').count(), 60);
+      const requestCount = path => requests.filter(r => r.scenario === 'albums' && r.path === path).length;
+      const listsBefore = requestCount('/api/images');
+      await openAlbums();
+      await albumTab.click();
+      await page.waitForFunction(() => document.getElementById('count').textContent === '2');
+      assert.equal(await page.locator('#collectionTitle').innerText(), albumFixture.name);
+      assert.equal(await albums.getAttribute('open'), null);
+      await page.locator('[data-gallery-type=video]').click();
+      assert.equal(await page.locator('#emptyTitle').innerText(), 'ไม่พบไฟล์ที่ตรงกัน');
+      assert.equal(await page.locator('#emptyUpload').isVisible(), false);
+      await page.locator('#clearFilters').click();
+      assert.equal(await page.locator('#grid .photo').count(), 2);
+      await page.locator('#search').fill('nonmatching');
+      await page.locator('#onlyReady').check();
+      await page.locator('#clearFilters').click();
+      assert.equal(await page.locator('#search').inputValue(), '');
+      assert.equal(await page.locator('#onlyReady').isChecked(), false);
+      await openAlbums();
+      await page.locator('#albums [data-album=""]').click();
+      await openAlbums();
+      await albumTab.click();
+      assert.equal(requestCount('/api/images'), listsBefore, 'Switching albums reuses the catalog');
+      assert.equal(requestCount('/api/albums/' + albumFixture.id + '/members'), 1);
+      await storage.locator('summary').click();
+      await visibleAndHit(page.locator('#storageProgress'), 'Cloud usage meter');
+      await page.keyboard.press('Escape');
+      assert.equal(await storage.getAttribute('open'), null);
+      assert.equal(await storage.locator('summary').evaluate(el => el === document.activeElement), true);
+      await page.locator('#openProjects').click();
+      await page.getByText('ยังไม่มีโปรเจกต์', {exact: true}).waitFor();
+      await page.locator('[data-close=projectsDialog]').click();
+      await page.setViewportSize({width: 1024, height: 800});
+      await albumTab.waitFor();
+      assert.equal(await albumTab.getAttribute('aria-pressed'), 'true');
+      await visibleAndHit(page.locator('#storageProgress'), 'Desktop cloud usage');
+      await page.getByRole('button', {name: emptyAlbum.name, exact: true}).click();
+      await page.getByRole('heading', {name: 'อัลบั้มนี้ยังว่างอยู่'}).waitFor();
+      assert.equal(await page.locator('#emptyUpload').isVisible(), true);
+      await page.locator('#albums [data-album="@offline"]').click();
+      await page.getByRole('heading', {name: 'ไฟล์ในเครื่อง', exact: true}).waitFor();
+      assert.equal(await page.locator('#emptyUpload').isVisible(), false);
+      await page.emulateMedia({colorScheme: 'dark'});
+      await page.screenshot({path: join(artifacts, 'offline-library-dark.png')});
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
   });
   await check('app-owned-settings-select',async()=>{
     const {context,page,errors}=await fixture();
@@ -404,13 +466,13 @@ try {
       await page.waitForFunction(code=>window.__nativeFixture.uiCalls.includes(code===16?'check':'auto'),code);
       await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
       assert.ok((await page.locator('#appVersionStatus').innerText()).includes('เวอร์ชัน '+(code===19?'1.0.2':code===18?'1.0.1':'1.0.0-alpha.'+code)));
-      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI 20'));
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI '+activeUiVersion));
       await page.waitForFunction(()=>document.getElementById('uiUpdateStatus').textContent.includes('ดาวน์โหลด UI ใหม่แล้ว'));
       assert.ok((await page.locator('#uiUpdateGroup').innerText()).includes('เน็ตมือถือ'));
       assert.equal(await page.evaluate(()=>window.__nativeFixture.uiCalls.filter(op=>op==='auto'||op==='check').length),1,'automatic check must not duplicate at launch');
-      if(code>=17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('ImageVaultUI 21'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI 21'));}
-      if(code===18)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.1 · ImageVaultUI 20');
-      if(code===19)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.2 · ImageVaultUI 20');
+      if(code>=17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('ImageVaultUI '+nextUiVersion));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI '+nextUiVersion));}
+      if(code===18)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.1 · ImageVaultUI '+activeUiVersion);
+      if(code===19)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.2 · ImageVaultUI '+activeUiVersion);
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
