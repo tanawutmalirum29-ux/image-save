@@ -19,6 +19,8 @@ test('APK ships all UI dependencies under its versioned same-origin namespace',t
     const output=sandbox(t),result=packAndroidWeb({root,output});
     assert.match(result.prefix,/^\/__vault_app__\/\d+\/$/);
     const html=readFileSync(join(result.directory,'index.html'),'utf8');
+    assert.match(result.versionName,/^\d+\.\d+\.\d+$/);assert.match(result.uiVersion,/^[1-9]\d*$/);
+    assert.ok(html.includes('name="vault-apk-version" content="'+result.versionName+'"'));
     for(const match of html.matchAll(/\b(?:src|href)=["'](\/[^"']*)["']/g))assert.ok(match[1].startsWith(result.prefix),match[1]);
     for(const name of ['app.js','gallery-cache.js','transfer.js','offline.js','style.css']){
         assert.ok(html.includes(result.prefix+name),name);

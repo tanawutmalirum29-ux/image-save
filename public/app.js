@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'1.0.0-ui.19';
+  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'19';
   const UI_REVISION=document.querySelector('meta[name="vault-ui-revision"]')?.content||'dev';
   const nativeCode=Number(/^\/__vault_app__\/(\d+)\/index\.html$/.exec(location.pathname)?.[1]||0),bundledShell=nativeCode>0;
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
@@ -169,14 +169,15 @@
     if(galleryMutation(path,String(options.method||'GET').toUpperCase())&&!data.duplicate)invalidateGallery();
     return data;
   }
-  let uiSource='',apkVersion=bundledShell?'1.0.0-alpha.'+nativeCode:'',updateBusy=false,resetUi=false,lastAuto=0,updateTimer,legacyStaged=false;
+  const packagedVersion=document.querySelector('meta[name="vault-apk-version"]')?.content||'';
+  const displayUi=value=>'ImageVaultUI '+String(value).split('.').at(-1);
+  let uiSource='',apkVersion=bundledShell?(packagedVersion||({16:'1.0.0-alpha.16',17:'1.0.0-alpha.17',18:'1.0.1'})[nativeCode]||''):'',updateBusy=false,resetUi=false,lastAuto=0,updateTimer,legacyStaged=false;
   const uiUpdateMessages={bundled:'ใช้หน้าจอที่ติดมากับ APK',cached:'ใช้ UI ที่บันทึกในเครื่อง',checking:'กำลังตรวจสอบและดาวน์โหลดเฉพาะไฟล์ UI ที่เปลี่ยน…',ready:'ดาวน์โหลด UI ใหม่แล้ว · ออกจากแอปและเปิดใหม่เพื่อใช้',unchanged:'UI ในเครื่องตรงกับเซิร์ฟเวอร์แล้ว',offline:'ไม่มีอินเทอร์เน็ต · ใช้หน้าจอเดิมได้',wifi:'เชื่อมต่ออินเทอร์เน็ตเพื่อตรวจอัปเดต',busy:'กำลังตรวจสอบอยู่ · จะลองใหม่อัตโนมัติ',throttled:'ตรวจสอบอัตโนมัติแล้ว',unavailable:'ยังรับ UI ใหม่ไม่ได้ · หน้าจอเดิมและข้อมูลออฟไลน์ยังอยู่',reset:'คืน UI จาก APK แล้ว · ออกจากแอปและเปิดใหม่'};
   const legacyUpdateKey='vault-ui-auto-'+nativeCode;
   function renderVersions(){
-    const label='UI '+UI_VERSION+(UI_REVISION==='dev'?'':' · '+UI_REVISION);
-    const source=uiSource==='cached'?' · UI จากเซิร์ฟเวอร์':uiSource==='bundled'?' · ติดมากับ APK':'';
-    $('appVersionStatus').textContent=(bundledShell?'APK '+apkVersion+' · ':'เว็บ · ')+label+source;
-    $('loginVersion').textContent=(bundledShell?'APK '+apkVersion+' · ':'เว็บ · ')+label;
+    const label=(bundledShell&&apkVersion?'เวอร์ชัน '+apkVersion+' · ':'')+displayUi(UI_VERSION);
+    $('appVersionStatus').textContent=label;
+    $('loginVersion').textContent=label;
     $('headerUiVersion').textContent='UI '+UI_VERSION.split('.').at(-1);
   }
   function legacyLast(){try{return Number(localStorage.getItem(legacyUpdateKey)||0)||0;}catch{return lastAuto;}}
@@ -214,7 +215,7 @@
       if(nativeCode<17&&['busy','unavailable','offline','wifi'].includes(status))markLegacy(Date.now()-29*60*1000);
       if(nativeCode<17&&status==='unchanged')$('uiUpdateStatus').textContent='UI ที่บันทึกไว้ตรงกับเซิร์ฟเวอร์ · ตรวจเวอร์ชันที่ใช้อยู่ด้านบนหลังเปิดแอปใหม่';
       if(info.pending===true){
-        $('uiUpdatePending').textContent='อัปเดตที่ดาวน์โหลดแล้ว: '+(info.pendingVersion||'UI ใหม่')+(info.pendingRevision?' · '+info.pendingRevision:'')+' · เปิดแอปใหม่เพื่อใช้';
+        $('uiUpdatePending').textContent='อัปเดตที่ดาวน์โหลดแล้ว: '+(info.pendingVersion?displayUi(info.pendingVersion):'UI ใหม่')+' · เปิดแอปใหม่เพื่อใช้';
         hidden('uiUpdatePending',false);
       }else if(info.pending===false||status==='reset')hidden('uiUpdatePending',true);
     };

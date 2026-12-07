@@ -33,7 +33,7 @@ android {
             initWith debug
             applicationIdSuffix '.alpha18'
             versionNameSuffix '-preview'
-            resValue 'string', 'app_name', 'Image Vault 17'
+            resValue 'string', 'app_name', 'Image Vault Preview'
             matchingFallbacks = ['debug']
         }
         release {
