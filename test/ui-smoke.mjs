@@ -107,7 +107,7 @@ async function fixture(width = 393, scenario = 'current') {
       if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
       if (request.op === 'pause') { state.paused = request.paused; return { ok: true }; }
       if (request.op === 'clear') { state.running = false; state.jobs = []; return { ok: true }; }
-      if (request.op === 'status') return { ok: true, running: state.running, paused: state.paused, jobs: (request.jobs || []).map(job => ({ jobId: job.jobId, offset: job.start, active: state.running, state: state.running ? 'กำลังดาวน์โหลด' : 'รอคิว', speed: 0 })) };
+      if (request.op === 'status') return { ok: true, running: state.running, paused: state.paused, jobs: (request.jobs || []).map(job => ({ jobId: job.jobId, offset: job.start, active: state.running && state.jobs.some(j=>j.jobId===job.jobId), state: state.running && state.jobs.some(j=>j.jobId===job.jobId) ? 'กำลังดาวน์โหลด' : 'รอคิว', speed: 0 })) };
       return { ok: true };
     });
   },scenario);
@@ -297,6 +297,34 @@ try {
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
+  await check('manual-offline-direct-and-remaining-catalog',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.locator('#grid .photo').first().click();
+      await page.locator('#saveLocal').click();
+      await page.waitForFunction(()=>window.__nativeFixture.started===1);
+      await page.waitForFunction(()=>document.getElementById('offlineManualStatus').textContent.includes('ส่งเข้า Android'));
+      assert.equal(await page.locator('#actionDialog').evaluate(el=>el.open),false);
+      await page.locator('#syncLocal').click();
+      await page.waitForFunction(()=>document.getElementById('offlineManualStatus').textContent.includes('74 ไฟล์ รอคิวถัดไป'));
+      assert.equal(await page.evaluate(async()=> (await window.VaultOffline.nativeJobs()).length),75);
+      assert.equal(await page.evaluate(()=>window.__nativeFixture.started),1);
+      await page.evaluate(()=>window.__nativeFixture.running=false);
+      await page.waitForFunction(()=>window.__nativeFixture.started===2,null,{timeout:15000});
+      assert.equal(await page.evaluate(()=>window.__nativeFixture.jobs.length),75);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('manual-offline-insufficient-space',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.evaluate(async()=>{const offline=window.VaultOffline;const usage=offline.usage;offline.usage=async()=>{const u=await usage();return {...u,limit:u.bytes+u.partialBytes};};});
+      await page.locator('#syncLocal').click();
+      await page.waitForFunction(()=>document.getElementById('offlineManualStatus').textContent.includes('พื้นที่ไม่พอ 75 ไฟล์'));
+      assert.equal(await page.evaluate(()=>window.__nativeFixture.started),0);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
   await check('full-offline-check-only',async()=>{
     const {context,page,errors}=await fixture();
     try{
@@ -353,7 +381,7 @@ try {
       await page.waitForFunction(code=>window.__nativeFixture.uiCalls.includes(code===16?'check':'auto'),code);
       await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
       assert.ok((await page.locator('#appVersionStatus').innerText()).includes('APK 1.0.0-alpha.'+code));
-      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('UI 1.0.0-ui.17'));
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('UI 1.0.0-ui.18'));
       await page.waitForFunction(()=>document.getElementById('uiUpdateStatus').textContent.includes('ดาวน์โหลด UI ใหม่แล้ว'));
       assert.ok((await page.locator('#uiUpdateGroup').innerText()).includes('เน็ตมือถือ'));
       assert.equal(await page.evaluate(()=>window.__nativeFixture.uiCalls.filter(op=>op==='auto'||op==='check').length),1,'automatic check must not duplicate at launch');
