@@ -38,7 +38,7 @@ const items = Array.from({ length: 75 }, (_, n) => {
 const emptyAlbum = { id: '20000000-1111-4111-8111-000000000000', name: 'อัลบั้มใหม่' };
 const manualCovers = new Map();
 const deletedCacheFixtures = new Set();
-const bulkDeleted=new Set(),bulkMembership=new Map([[albumFixture.id,new Set(items.slice(0,3).map(x=>x.id))],[emptyAlbum.id,new Set()]]);
+const bulkDeleted=new Set(),bulkFailRemove=new Set(),bulkMembership=new Map([[albumFixture.id,new Set(items.slice(0,3).map(x=>x.id))],[emptyAlbum.id,new Set()]]);
 const requests = [];
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer(async (request, response) => {
@@ -78,7 +78,7 @@ const server = createServer(async (request, response) => {
           const ids=bulkMembership.get(member[1]);
           if(member[2]==='members')return json(200,{ids:[...ids],cursor:null});
           if(request.method==='PUT'){ids.add(member[3]);return json(200,{ok:true});}
-          if(request.method==='DELETE'){ids.delete(member[3]);return json(200,{ok:true});}
+          if(request.method==='DELETE'){if(member[1]===albumFixture.id&&bulkFailRemove.delete(member[3]))return json(503,{error:'จำลองนำออกจากต้นทางไม่สำเร็จ'});ids.delete(member[3]);return json(200,{ok:true});}
         }
         if(request.method==='DELETE'&&/^\/api\/images\/[a-f0-9-]+$/.test(url.pathname)){
           const id=url.pathname.split('/').at(-1);bulkDeleted.add(id);for(const ids of bulkMembership.values())ids.delete(id);return json(200,{ok:true});
@@ -449,14 +449,14 @@ try {
     const card=id=>page.locator('#grid [data-view="'+id+'"]');
     const album=async id=>{await page.locator('#albumPicker summary').click();await page.locator('#albums [data-album="'+id+'"]').click();};
     const chooseTwo=async()=>{await page.locator('#selectMode').click();await card(first).click();await card(second).click();};
-    const runBulk=async(action,destination)=>{
+    const runBulk=async(action,destination,result='สำเร็จ 2 / 2')=>{
       await page.locator('#'+action).click();
       if(destination){
         await page.locator('#bulkAlbumChoice').click();
         await page.locator('#choiceOptions button').filter({hasText:emptyAlbum.name}).click();
       }
       await page.locator('#bulkStart').click();
-      await page.waitForFunction(()=>document.getElementById('bulkStatus').textContent.includes('สำเร็จ 2 / 2'));
+      await page.waitForFunction(expected=>document.getElementById('bulkStatus').textContent.includes(expected),result);
       await page.locator('#bulkClose').click();
     };
     try{
@@ -477,7 +477,13 @@ try {
       await chooseTwo();await runBulk('bulkCopy',true);
       assert.deepEqual([...bulkMembership.get(source)].sort(),[first,second,third].sort());
       assert.deepEqual([...bulkMembership.get(target)].sort(),[first,second].sort());
-      await chooseTwo();await runBulk('bulkMove',true);
+      bulkFailRemove.add(second);
+      await chooseTwo();await runBulk('bulkMove',true,'สำเร็จ 1 / 2');
+      assert.deepEqual([...bulkMembership.get(source)].sort(),[second,third].sort(),'A failed source removal must keep the original membership');
+      assert.ok(bulkMembership.get(target).has(second),'The destination must have the file before source removal');
+      assert.equal(await card(second).getAttribute('aria-pressed'),'true','Keep failed files selected for retry');
+      assert.match(await page.locator('#selectedCount').innerText(),/1/);
+      await runBulk('bulkMove',true,'สำเร็จ 1 / 1');
       assert.deepEqual([...bulkMembership.get(source)],[third]);
       assert.ok(await card(third).evaluate(el=>el===window.__untouchedBulkCard&&el.querySelector('img')===window.__untouchedBulkImg));
       const calls=requests.filter(x=>x.scenario==='bulk'&&x.path.includes('/images/')&&['PUT','DELETE'].includes(x.method));
@@ -495,7 +501,7 @@ try {
       await page.locator('#bulkClose').click();
       assert.equal(await page.locator('#selectionBar').isVisible(),false);
       assert.deepEqual(errors,[]);
-    }finally{await context.close();bulkDeleted.clear();bulkMembership.set(source,new Set([first,second,third]));bulkMembership.set(target,new Set());}
+    }finally{await context.close();bulkDeleted.clear();bulkFailRemove.clear();bulkMembership.set(source,new Set([first,second,third]));bulkMembership.set(target,new Set());}
   });
   await check('video-cover-playback-and-fullscreen',async()=>{
     const {context,page,errors}=await fixture(393,'video');
