@@ -76,7 +76,7 @@
     const available=!!catalog,online=!state.offlineOnly&&navigator.onLine&&local.ready(),missing=available?[...catalog.map.values()].filter(x=>!localIds.has(x.id)):[],remaining=missing.filter(x=>eligibleOffline(x)&&!nativePending.has(x.id)).length,oversize=missing.filter(x=>!eligibleOffline(x)).length;
     $('offlineSummary').textContent=!local.ready()?'คลังในเครื่องยังล็อกอยู่':state.localItems.length+' ไฟล์พร้อมใช้'+(nativePending.size?' · คิว '+nativePending.size+' ไฟล์':'')+(oversize?' · เกินขนาด '+oversize+' ไฟล์':'')+(autoNotice?' · '+autoNotice:'');
     const bulk=$('syncLocal');hidden('syncLocal',!online);bulk.disabled=manualBusy||state.syncing||!available||(!remaining&&!nativePending.size);
-    $('syncLocalLabel').textContent=manualBusy?'กำลังตรวจสอบ…':!available?'กำลังโหลดรายการ…':remaining?'โหลดที่เหลือ ('+remaining+')':nativePending.size?'ตรวจคิว / ทำต่อ':'ครบแล้ว';
+    $('syncLocalLabel').textContent=manualBusy?'กำลังตรวจสอบ…':!available?'กำลังโหลดรายการ…':remaining?'โหลดที่เหลือ ('+remaining+')':nativePending.size?'ตรวจคิว / ทำต่อ':oversize?'ไม่มีไฟล์ที่รองรับ':'ครบแล้ว';
     hidden('nativeDownloadPause',!state.syncing&&(!window.VaultDownload||!nativePending.size&&!nativeQueueRunning));$('nativeDownloadPause').textContent=state.syncing?'พัก':nativePaused?'ทำต่อ':'พักคิว';
     $('localUploadHint').textContent=prefs.keepUpload&&local.ready()?'เก็บสำเนาจากไฟล์ที่เลือกโดยตรง · รอการยืนยันก่อนลบต้นฉบับ':'ไม่ได้เปิดเก็บสำเนาจากไฟล์อัปโหลด';
   }
@@ -696,12 +696,12 @@
       if(r.limit)parts.push('คิวเต็ม '+r.limit+' ไฟล์ · โหลดเพิ่มเมื่อมีช่องว่าง');
       if(r.unavailable)parts.push('เซิร์ฟเวอร์ไม่ส่งสิทธิ์ '+r.unavailable+' ไฟล์');
       if(r.paused)parts.push('คิวถูกพัก · กดทำต่อ');
-      if(r.running&&!r.added&&!r.retried&&!r.already)parts.push('Android ยังปิดคิวก่อนหน้าไม่เสร็จ · ลองใหม่');
+      if(r.running&&!r.added&&!r.retried&&!r.already&&!r.ready)parts.push('Android ยังปิดคิวก่อนหน้าไม่เสร็จ · ลองใหม่');
       if(unsupported)parts.push('เกินขนาดหรือข้อมูลไม่ถูกต้อง '+unsupported+' ไฟล์');
-      if(!parts.length&&ready)parts.push(ready+' ไฟล์พร้อมออฟไลน์แล้ว');
+      if(r.ready||ready)parts.push((r.ready+ready)+' ไฟล์พร้อมออฟไลน์แล้ว');
       return parts.join(' · ')||'ยังเริ่มดาวน์โหลดไม่ได้ · ตรวจสอบการเชื่อมต่อแล้วลองใหม่';
     }
-    if(window.VaultDownload&&(nativePending.size||nativeTask))throw Error('มีส่วนดาวน์โหลด Android อยู่ · เปิดดาวน์โหลดเบื้องหลังเพื่อทำต่อ หรือล้างเฉพาะส่วนที่ค้างในตั้งค่า');
+    if(window.VaultDownload){while(nativeTask){await nativeTask.catch(()=>{});nativeActive(g);}const jobs=await local.nativeJobs();nativeActive(g);if(jobs.length||nativeQueueRunning)throw Error('มีส่วนดาวน์โหลด Android อยู่ · เปิดดาวน์โหลดเบื้องหลังเพื่อทำต่อ หรือล้างเฉพาะส่วนที่ค้างในตั้งค่า');}
     state.syncing=true;const ctrl=new AbortController();autoController=ctrl;let n=0,space=0;
     hidden('nativeDownloadPause',false);$('nativeDownloadPause').textContent='พัก';
     try{
@@ -790,7 +790,7 @@
   }
   async function queueNativeJobs(jobs,items,manual,epoch,status){
     const existing=new Map(jobs.map(j=>[j.item.id,j])),candidates=new Map(),usage=await local.usage(),requested=new Set((items||[]).map(x=>x.id));
-    const result={added:0,retried:0,already:0,space:0,limit:0,unavailable:0,deferred:!!status.running,running:!!status.running,paused:!!status.paused};
+    const result={added:0,retried:0,already:0,space:0,limit:0,unavailable:0,ready:(items||[]).filter(x=>localIds.has(x.id)).length,deferred:!!status.running,running:!!status.running,paused:!!status.paused};
     let free=usage.limit-usage.bytes-usage.partialBytes,newCount=0;
     for(const job of jobs){
       nativeActive(epoch);
