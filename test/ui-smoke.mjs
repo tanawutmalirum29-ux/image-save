@@ -58,12 +58,17 @@ const server = createServer(async (request, response) => {
         if(!bytes)return json(404,{error:'ยังไม่ได้เลือกภาพปก'});
         response.writeHead(200,{'content-type':'image/webp','cache-control':'private, no-store'});response.end(bytes);return;
       }
+      if(scenario==='upload-progress'&&url.pathname==='/api/images'&&request.method==='POST'){
+        let size=0;for await(const part of request)size+=part.length;
+        await new Promise(resolve=>setTimeout(resolve,1400));
+        return json(200,{id:'80000000-1111-4111-8111-000000000001',name:decodeURIComponent(request.headers['x-image-name']||'upload.png'),mime:request.headers['content-type'],sizeBytes:size,createdAt:Date.now()});
+      }
       let raw = '';
       for await (const part of request) raw += part;
       const body = raw ? JSON.parse(raw) : {};
       if (url.pathname === '/api/login') return json(body.password === password ? 200 : 401, { ok: body.password === password });
       if (url.pathname === '/api/logout') return json(200, { ok: true });
-      if (url.pathname === '/api/capabilities') return ['current','video','albums','cover-cache','bulk'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
+      if (url.pathname === '/api/capabilities') return ['current','video','albums','cover-cache','bulk','upload-progress'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
       if (url.pathname === '/api/images') {
         const start=Number(url.searchParams.get('cursor')||0);
         const list=items.map((item,i)=>((scenario==='video'||scenario==='bulk')&&i===0||scenario==='cover-cache'&&i<2)?{...item,name:scenario==='video'?'test-video.webm':'test-video-'+i+'.webm',mime:'video/webm',sizeBytes:webm.length}:item).filter(item=>(scenario!=='cover-cache'||!deletedCacheFixtures.has(item.id))&&(scenario!=='bulk'||!bulkDeleted.has(item.id)));
@@ -156,7 +161,7 @@ async function fixture(width = 393, scenario = 'current') {
       state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-19')?'1.0.2':scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:nextUiVersion,pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
-    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
+    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets;if(state.acceptUpload){state.uploadJobs=request.tickets.map((t,i)=>({key:'live-'+i,name:t.name,status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}));return {ok:true};}return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
       if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
       if (request.op === 'pause') { state.paused = request.paused; return { ok: true }; }
@@ -524,6 +529,34 @@ try {
       assert.equal(await page.locator('.viewer-top').isVisible(),true);
       await page.locator('#closeViewer').click();
       await page.waitForFunction(()=>!document.getElementById('viewerVideo').hasAttribute('src'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('compact-upload-actual-transfer-progress-and-live-native-queue',async()=>{
+    const {context,page,errors}=await fixture(360,'upload-progress');
+    try{
+      await page.locator('#toggleUpload').click();
+      assert.equal(await page.locator('#uploadHelp').evaluate(el=>el.open),false);
+      assert.equal(await page.locator('#uploadLimitHint').isVisible(),false);
+      assert.equal(await page.locator('#backgroundHint').isVisible(),false);
+      const buffer=Buffer.concat([png,Buffer.alloc(2*1024*1024)]);
+      await page.locator('#files').setInputFiles({name:'live-upload.png',mimeType:'image/png',buffer});
+      await page.locator('#uploadButton').click();
+      await page.waitForFunction(()=>{const p=document.getElementById('uploadProgress');return p.value>0&&p.value<100&&!document.getElementById('uploadLive').classList.contains('hidden');});
+      assert.match(await page.locator('#uploadPercent').innerText(),/^\d+%$/);
+      assert.match(await page.locator('#uploadMetrics').innerText(),/MB/);
+      await page.waitForFunction(()=>document.getElementById('uploadProgress').value===100);
+      await page.waitForFunction(()=>!document.getElementById('uploadPanel').open);
+      await page.evaluate(()=>{window.__nativeFixture.acceptUpload=true;});
+      await page.locator('#toggleUpload').click();
+      await page.locator('#files').setInputFiles({name:'live-native.png',mimeType:'image/png',buffer:png});
+      await page.locator('#backgroundUpload').click();
+      await page.waitForFunction(()=>document.getElementById('uploadQueueDialog').open&&document.querySelector('.queue-percent')?.textContent==='20%');
+      await page.evaluate(()=>{window.__nativeFixture.uploadJobs[0].percent=68;window.__nativeFixture.uploadJobs[0].speed=125;window.__queueRow=document.querySelector('.queue-card');});
+      await page.waitForFunction(()=>document.querySelector('.queue-percent')?.textContent==='68%');
+      assert.equal(await page.locator('.queue-card').evaluate(el=>el===window.__queueRow),true);
+      assert.match(await page.locator('.queue-state').innerText(),/125 KB\/s/);
+      assert.equal(await page.locator('.queue-card progress').evaluate(el=>el.value),68);
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
