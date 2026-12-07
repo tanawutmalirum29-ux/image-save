@@ -56,7 +56,7 @@ public final class BundledWebUiTest {
             geometry("#saveOfflineSettings");
             geometry(".settings-header [data-close=offlineSettingsDialog]");
             assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent.includes('ติดมากับ APK')"));
-            assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent.includes('APK "+BuildConfig.VERSION_NAME+"') && document.getElementById('appVersionStatus').textContent.includes('UI 1.0.0-ui.18')"));
+            assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent.includes('APK "+BuildConfig.VERSION_NAME+"') && document.getElementById('appVersionStatus').textContent.includes('UI 1.0.0-ui.19')"));
             assertEquals("true",evaluate("/^[a-f0-9]{12}$/.test(document.querySelector('meta[name=\"vault-ui-revision\"]').content)"));
 
             evaluate("document.getElementById('mobileDown').value='45';document.getElementById('mobileUp').value='22';"

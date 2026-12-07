@@ -34,9 +34,9 @@ public final class BackgroundDownload extends Service {
         if(running)throw new IllegalStateException("มีคิวดาวน์โหลดอยู่แล้ว");
         if(!origin.equals(OriginPolicy.normalize(origin))||!origin.equals(c.getSharedPreferences("vault-config",MODE_PRIVATE).getString("origin","")))throw new IOException("Invalid origin");
         if(input.length()<1||input.length()>100)throw new IllegalArgumentException("Invalid queue");
-        Job[] list=new Job[input.length()];java.util.HashSet<String> seen=new java.util.HashSet<>();long total=0;
+        Job[] list=new Job[input.length()];java.util.HashSet<String> seen=new java.util.HashSet<>();
         try{
-            for(int i=0;i<list.length;i++){Job j=new Job(input.getJSONObject(i));list[i]=j;if(!seen.add(j.jobId))throw new IllegalArgumentException("Duplicate job");total+=j.total-j.start;if(total>10_000_000_000L)throw new IllegalArgumentException("Queue too large");j.done=DownloadSpool.offset(DownloadSpool.file(c,origin,j.jobId),j.start,j.total);}
+            for(int i=0;i<list.length;i++){Job j=new Job(input.getJSONObject(i));list[i]=j;if(!seen.add(j.jobId))throw new IllegalArgumentException("Duplicate job");j.done=DownloadSpool.offset(DownloadSpool.file(c,origin,j.jobId),j.start,j.total);}
             jobs=list;batchOrigin=origin;running=true;TransferPolicy.pause(c,false);
             c.startForegroundService(new Intent(c,BackgroundDownload.class));
         }catch(Exception e){for(Job j:list)if(j!=null)Arrays.fill(j.key,(byte)0);jobs=new Job[0];batchOrigin="";running=false;throw e;}
@@ -77,7 +77,7 @@ public final class BackgroundDownload extends Service {
         return b.build();
     }
     private void notifySafe(Notification n){if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return;notifications.notify(ID,n);}
-    private void update(String message){long done=0,total=0;int count=0;for(Job j:jobs){done+=Math.max(0,j.done-j.start);total+=j.total-j.start;if(j.finished)count++;}int pct=total>0?(int)Math.min(100,done*100/total):0;notifySafe(notice(message+" · "+count+"/"+jobs.length+" ไฟล์ · "+pct+"%",pct,true));}
+    private void update(String message){long done=0,total=0;int count=0;for(Job j:jobs){done+=Math.max(0,j.done-j.start);total+=j.total-j.start;if(j.finished)count++;}int pct=total>0?(int)Math.min(100,done*100.0/total):0;notifySafe(notice(message+" · "+count+"/"+jobs.length+" ไฟล์ · "+pct+"%",pct,true));}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null&&intent.getAction()!=null){if(started){pause(this,"pause".equals(intent.getAction()));update(TransferPolicy.paused(this)?"พัก":"กำลังทำงาน");}else stopSelf();return START_NOT_STICKY;}
         if(started)return START_NOT_STICKY;started=true;stopping=false;
@@ -98,7 +98,9 @@ public final class BackgroundDownload extends Service {
                 while(j.done<j.total&&!stopping&&SystemClock.elapsedRealtime()<deadline){
                     String why=reason(j);if(!why.isEmpty()){j.state=why;j.speed=0;update(why);SystemClock.sleep(1500);continue;}
                     try{
-                        j.state="กำลังดาวน์โหลด";long offset=j.done;int len=(int)Math.min(DownloadSpool.PART,j.total-offset);byte[] clear=readPart(origin,j,offset,len);
+                        j.state="กำลังดาวน์โหลด";long offset=j.done;int len=(int)Math.min(DownloadSpool.PART,j.total-offset);
+                        if(f.getParentFile().getUsableSpace()<len+DownloadSpool.OVERHEAD){j.state="พื้นที่เครื่องไม่พอ";j.speed=0;update(j.state);SystemClock.sleep(15000);continue;}
+                        byte[] clear=readPart(origin,j,offset,len);
                         try{
                             byte[] packed=DownloadSpool.seal(j.key,j.jobId,j.id,offset,clear);
                             synchronized(DownloadSpool.LOCK){if(!mayRead(j))throw new IOException("Paused");DownloadSpool.append(f,j.start,j.total,offset,packed);}

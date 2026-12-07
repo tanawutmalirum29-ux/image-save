@@ -13,7 +13,8 @@ import javax.crypto.spec.SecretKeySpec;
 /** Only authenticated ciphertext is persisted. Each 256 KiB record is a durable checkpoint. */
 final class DownloadSpool {
     static final int PART=256*1024, OVERHEAD=28;
-    static final long MAX=1024L*1024*1024;
+    // Limit only to values represented exactly by the JavaScript bridge.
+    static final long MAX=9007199254740991L;
     static final Object LOCK=new Object();
     static String uuid(String id){if(id==null||!id.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))throw new IllegalArgumentException("Invalid ID");return UUID.fromString(id).toString();}
     static void validate(long start,long total){if(total<1||total>MAX||start<0||start>total||(start!=total&&start%PART!=0))throw new IllegalArgumentException("Invalid size");}

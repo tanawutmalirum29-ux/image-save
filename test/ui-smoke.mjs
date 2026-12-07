@@ -99,7 +99,7 @@ async function fixture(width = 393, scenario = 'current') {
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:!scenario.startsWith('ui-update-'),limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     if(scenario.startsWith('ui-update-')){
-      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'1.0.0-ui.19',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
+      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'1.0.0-ui.20',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
@@ -318,11 +318,33 @@ try {
   await check('manual-offline-insufficient-space',async()=>{
     const {context,page,errors}=await fixture();
     try{
-      await page.evaluate(async()=>{const offline=window.VaultOffline;const usage=offline.usage;offline.usage=async()=>{const u=await usage();return {...u,limit:u.bytes+u.partialBytes};};});
+      await page.evaluate(async()=>{const offline=window.VaultOffline;const usage=offline.usage;offline.usage=async()=>{const u=await usage();return {...u,availableBytes:0};};});
       await page.locator('#syncLocal').click();
       await page.waitForFunction(()=>document.getElementById('offlineManualStatus').textContent.includes('พื้นที่ไม่พอ 75 ไฟล์'));
       assert.equal(await page.evaluate(()=>window.__nativeFixture.started),0);
       assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('offline-storage-no-artificial-quota',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      const result=await page.evaluate(async item=>{
+        const offline=window.VaultOffline;
+        // Seed legacy accounting, not huge test files: exercise real encrypted
+        // writes beyond the former thresholds and migration of old preferences.
+        const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('vault-encrypted-v1',4);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        await new Promise((resolve,reject)=>{const tx=db.transaction('config','readwrite'),c=tx.objectStore('config');c.put(11_000_000_000,'bytes');c.put(130*1024*1024,'coverBytes');const req=c.get('settings');req.onsuccess=()=>c.put({...req.result,limit:1_000_000_000},'settings');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();
+        const settings=await offline.settings(),data=await (await fetch('/api/images/'+item.id+'/file')).blob();
+        await offline.save(item,data);
+        const other={...item,id:'00000000-0000-4000-8000-999999999999'};
+        await offline.appendPartial(other,0,'"test"',data);await offline.finishPartial(other);
+        const cover=await offline.saveCover(item,'test','data:image/png;base64,AA==');
+        const read=await offline.blob(other.id,item.mime),usage=await offline.usage();
+        return {legacyLimit:Object.hasOwn(settings,'limit'),bytes:usage.bytes,coverBytes:usage.coverBytes,partialBytes:usage.partialBytes,cover,readSize:read.size,expected:data.size};
+      },items[0]);
+      assert.equal(result.legacyLimit,false);assert.ok(result.bytes>11_000_000_000);assert.ok(result.coverBytes>130*1024*1024);assert.equal(result.partialBytes,0);assert.equal(result.cover,true);assert.equal(result.readSize,result.expected);
+      await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      assert.equal(await page.locator('#prefLimit').count(),0);assert.ok(!(await page.locator('#localUsage').innerText()).includes(' / '));assert.ok(!(await page.locator('#coverUsage').innerText()).includes('128 MiB'));assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
   await check('full-offline-check-only',async()=>{
@@ -381,11 +403,11 @@ try {
       await page.waitForFunction(code=>window.__nativeFixture.uiCalls.includes(code===16?'check':'auto'),code);
       await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
       assert.ok((await page.locator('#appVersionStatus').innerText()).includes('APK 1.0.0-alpha.'+code));
-      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('UI 1.0.0-ui.18'));
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('UI 1.0.0-ui.19'));
       await page.waitForFunction(()=>document.getElementById('uiUpdateStatus').textContent.includes('ดาวน์โหลด UI ใหม่แล้ว'));
       assert.ok((await page.locator('#uiUpdateGroup').innerText()).includes('เน็ตมือถือ'));
       assert.equal(await page.evaluate(()=>window.__nativeFixture.uiCalls.filter(op=>op==='auto'||op==='check').length),1,'automatic check must not duplicate at launch');
-      if(code===17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('1.0.0-ui.19'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ui.19'));}
+      if(code===17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('1.0.0-ui.20'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ui.20'));}
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
