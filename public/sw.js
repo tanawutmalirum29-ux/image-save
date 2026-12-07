@@ -1,4 +1,4 @@
-const CACHE='vault-shell-v21-gallery';
+const CACHE='vault-shell-v22-video-cover';
 const SHELL=['/','/app.js','/gallery-cache.js','/transfer.js','/offline.js','/style.css','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const c=await caches.open(CACHE);

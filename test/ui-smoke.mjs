@@ -25,8 +25,8 @@ const publicDir = join(root, 'public');
 const artifacts = process.env.UI_SMOKE_ARTIFACTS || await mkdtemp(join(tmpdir(), 'image-vault-ui-'));
 await mkdir(artifacts, { recursive: true });
 const png = await readFile(join(publicDir, 'icon-192.png'));
-// Six-second synthetic blue VP8 frame sequence, generated with FFmpeg; no external media.
-const webm=Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAOrEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggOV7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAt3AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI+Zh++ZtzuGmcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QT3kNV4JCwgWC6gUCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WI+Zh++ZtzuGlnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA2LjAwMDAwMDAwMAAfQ7Z1QbPngQCjxoEAAIDwAwCdASpgAEAAAEcIhYWIhYSIAgICdaoD+AIGwSzT6hw4cOHDhw4ZAP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjloEBTQDRAQABEBAAGAAYWC/0AAiFKACjloECmwDRAQABEBAAGAAYWC/0AAiFKACjloED6ADRAQABEBAAGAAYWC/0AAiFKACjloEFNQDRAQABEBAAGAAYWC/0AAiFKACjloEGgwDRAQABEBAAGAAYWC/0AAiFKACjloEH0ADRAQABEBAAGAAYWC/0AAiFKACjloEJHQDRAQABEBAUYABhYL/QACIUoACjloEKawDRAQABEBAAGAAYWC/0AAiFKACjloELuADRAQABEBAAGAAYWC/0AAiFKACjloENBQDRAQABEBAAGAAYWC/0AAiFKACjloEOUwDRAQABEBAAGAAYWC/0AAiFKACjloEPoADRAQABEBAAGAAYWC/0AAiFKACjloEQ7QDRAQABEBAAGAAYWC/0AAiFKACjloESOwDRAQABEBAAGAAYWC/0AAiFKACjloETiADRAQABEBAAGAAYWC/0AAiFKAAfQ7Z1tOeCFNWjloEAAADRAQABEBAAGAAYWC/0AAiFKACjloEBTgDRAQABEBAAGAAYWC/0AAiFKAAcU7trkbuPs4EAt4r3gQHxggGj8IED','base64');
+// Four-second VP8 fixture with blue and red keyframes, generated with FFmpeg; no external media.
+const webm=Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAMXEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggLL7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAr0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIbQzvVjH+PxucgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4Q7msoA4JCwgWC6gUCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIbQzvVjH+PxtnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA0LjAwMDAwMDAwMAAfQ7Z1QSLngQCjwoEAAICwAwCdASpgAEAAAYcIhYWImYSICAICdaoCBp/tTXyDXR7FnTp06OD+/EUF/9Tp/+p0//U6f/U6f43m81qxAKPHgQPogPADAJ0BKmAAQAAARwiFhYiZhIgCAgJ1qgP4AgbBMwZ06dOnTp06dOjg/v9NEv/8SqfxKp/Eqn/xKp/9GH8MP4Yf3hCjx4EH0IAwBACdASpgAEAAAEcIhYWImYSIAgICdaoD+AP6AgbycwZ06dOnTp06dOjg/v1u8//kb+PnRv/I4//8Sp7jieP//EaAo8eBC7iAMAQAnQEqYABAAABHCIWFiJmEiAICAnWqA/gD+gIG8nMGdOnTp06dOnTo4P79bvP/5G/j50b/yOP//Eqe44nj//xGgBxTu2vHu4+zgQC3iveBAfGCAaPwgQO7kLOCA+i3iveBAfGCAaPwgUe7kLOCB9C3iveBAfGCAaPwgZC7kLOCC7i3iveBAfGCAaPwgdk=','base64');
 const password = 'fixture-password-only';
 const activeUiVersion = /name="vault-ui-version" content="(\d+)"/.exec(await readFile(join(publicDir, 'index.html'), 'utf8'))[1];
 const nextUiVersion = String(Number(activeUiVersion) + 1);
@@ -36,6 +36,7 @@ const items = Array.from({ length: 75 }, (_, n) => {
   return { id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `image-${String(i).padStart(3, '0')}.png`, mime: 'image/png', sizeBytes: png.length, createdAt: 1700000000000 + i * 60000, archivedAt: 1700000000000 + i * 60000 };
 });
 const emptyAlbum = { id: '20000000-1111-4111-8111-000000000000', name: 'อัลบั้มใหม่' };
+const manualCovers = new Map();
 const requests = [];
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer(async (request, response) => {
@@ -45,6 +46,16 @@ const server = createServer(async (request, response) => {
   try {
     if (url.pathname.startsWith('/api/')) {
       requests.push({ scenario, path: url.pathname, search: url.search, method: request.method });
+      const cover=/^\/api\/images\/([a-f0-9-]+)\/cover$/.exec(url.pathname);
+      if(cover){
+        if(request.method==='PUT'){
+          const chunks=[];for await(const part of request)chunks.push(part);
+          manualCovers.set(cover[1],Buffer.concat(chunks));return json(200,{ok:true});
+        }
+        const bytes=manualCovers.get(cover[1]);
+        if(!bytes)return json(404,{error:'ยังไม่ได้เลือกภาพปก'});
+        response.writeHead(200,{'content-type':'image/webp','cache-control':'private, no-store'});response.end(bytes);return;
+      }
       let raw = '';
       for await (const part of request) raw += part;
       const body = raw ? JSON.parse(raw) : {};
@@ -72,7 +83,11 @@ const server = createServer(async (request, response) => {
       }
       if (url.pathname === '/api/upload-tickets') return json(200, { ...(body.reuseOffline?{reuseOffline:true}:{}),tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2,...(body.reuseOffline&&existingName(file.name)?{skipExistingId:existingName(file.name).id}:{}) })) });
       if (/^\/api\/images\/[a-f0-9-]+\/file$/.test(url.pathname)) {
-        if(scenario==='video'&&url.pathname.includes(items[0].id)){response.writeHead(200,{'content-type':'video/webm','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;}
+        if(scenario==='video'&&url.pathname.includes(items[0].id)){
+          const range=/^bytes=(\d+)-(\d*)$/.exec(request.headers.range||'');
+          if(range){const start=Number(range[1]),end=range[2]?Number(range[2]):webm.length-1;if(start>=webm.length||start>end)return json(416,{error:'Invalid range'});const bytes=webm.subarray(start,Math.min(end+1,webm.length));response.writeHead(206,{'content-type':'video/webm','accept-ranges':'bytes','content-range':`bytes ${start}-${start+bytes.length-1}/${webm.length}`,'content-length':bytes.length,'cache-control':'no-store'});response.end(bytes);return;}
+          response.writeHead(200,{'content-type':'video/webm','accept-ranges':'bytes','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;
+        }
         const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '');
         if (range) {
           const start = Number(range[1]), end = Number(range[2]);
@@ -323,6 +338,35 @@ try {
       await page.locator('#mobilePresetChoice').click();await page.locator('#choiceDialog[open]').waitFor();
       await page.locator('#choiceOptions button').filter({hasText:'สมดุล'}).click();
       assert.equal(await page.locator('#mobileDown').inputValue(),'50');assert.equal(await page.locator('#mobileUp').inputValue(),'25');assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('three-column-gallery-and-saved-video-cover',async()=>{
+    const {context,page,errors}=await fixture(393,'video');
+    try{
+      await page.locator('[data-gallery-type="video"]').click();
+      const card=page.locator('#grid .photo.video');
+      await card.click();
+      await page.waitForFunction(()=>document.getElementById('viewerVideo').readyState>=2);
+      await page.locator('#viewerMenu summary').click();
+      await page.locator('#viewerCover').click();
+      await page.locator('#coverDialog[open]').waitFor();
+      await page.locator('#coverSeek').evaluate(input=>{input.value='600';input.dispatchEvent(new Event('input',{bubbles:true}));});
+      await page.waitForFunction(()=>document.getElementById('coverSave').disabled===false && document.getElementById('viewerVideo').currentTime>1);
+      await page.locator('#coverSave').click();
+      await page.waitForFunction(()=>!document.getElementById('coverDialog').open);
+      assert.ok(manualCovers.get(items[0].id)?.length>20);
+      assert.equal(await card.locator('.video-cover').count(),1);
+      await page.locator('#closeViewer').click();
+      await page.reload();
+      await page.locator('#password').fill(password);await page.locator('#loginButton').click();
+      await page.locator('[data-gallery-type="video"]').click();
+      await page.locator('#grid .photo.video .video-cover').waitFor();
+      assert.ok(requests.some(x=>x.path.endsWith('/cover')&&x.method==='GET'));
+      await page.locator('[data-gallery-type="all"]').click();
+      const columns=await page.locator('#grid .photo').evaluateAll(es=>es.slice(0,4).map(e=>Math.round(e.getBoundingClientRect().left)));
+      assert.equal(new Set(columns.slice(0,3)).size,3);
+      assert.equal(columns[3],columns[0]);
+      assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
   await check('video-cover-playback-and-fullscreen',async()=>{
