@@ -10,7 +10,8 @@ command = "npm run prepare:web"
 directory = "./public"
 binding = "ASSETS"
 not_found_handling = "404-page"
-run_worker_first = ["/api/*", "/internal/*"]
+# The APK updater requires exact asset URLs to return bytes without HTTP redirects.
+run_worker_first = ["/api/*", "/internal/*", "/__vault_update__/*"]
 
 [[r2_buckets]]
 binding = "IMAGE_BUCKET"
