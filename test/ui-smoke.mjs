@@ -344,6 +344,7 @@ try {
       },items[0]);
       assert.equal(result.legacyLimit,false);assert.ok(result.bytes>11_000_000_000);assert.ok(result.coverBytes>130*1024*1024);assert.equal(result.partialBytes,0);assert.equal(result.cover,true);assert.equal(result.readSize,result.expected);
       await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      await page.waitForFunction(()=>document.getElementById('localUsage').textContent!=='—'&&document.getElementById('coverUsage').textContent!=='');
       assert.equal(await page.locator('#prefLimit').count(),0);assert.ok(!(await page.locator('#localUsage').innerText()).includes(' / '));assert.ok(!(await page.locator('#coverUsage').innerText()).includes('128 MiB'));assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
