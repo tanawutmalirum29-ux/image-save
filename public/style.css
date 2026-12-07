@@ -423,11 +423,15 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: inherit;
   .nav-next { right: 2px; }
   .video-control-row { gap: 2px; }
 }
+@media (max-width: 420px) {
+  .settings-trigger > svg { display: none; }
+}
 @media (max-width: 370px) {
-  .brand { font-size: .99rem; }
+  .top-inner { column-gap: 2px; }
+  .brand { font-size: .97rem; gap: 4px; }
   .brandmark { width: 26px; height: 26px; }
   .top-actions > button { padding: 5px 7px; }
-  .settings-trigger > svg { display: none; }
+  #toggleUpload > svg, .storage-box > summary > svg:first-child { display: none; }
   .top-actions { gap: 1px; }
   .offline-overview-actions { flex-direction: column; }
   .gallery-primary { gap: 5px; }
