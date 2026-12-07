@@ -85,7 +85,7 @@ public final class BackgroundUpload extends Service {
             }
             for(Job j:list)if(!j.terminal()){j.failed=true;j.status=j.removed?"ยกเลิกแล้ว (รอล้างส่วนชั่วคราว)":"หมดเวลางานอัปโหลด";}
         }catch(Exception ignored){}
-        finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0,duplicates=0;for(Job j:jobs){if(j.duplicate)duplicates++;else if(j.finished)ok++;}notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length+" · ข้ามไฟล์ซ้ำ "+duplicates,0,0,false));stopSelf();});}
+        finally{VideoImport.deletePrepared(this,intent.getClipData());new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0,duplicates=0;for(Job j:jobs){if(j.duplicate)duplicates++;else if(j.finished)ok++;}notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length+" · ข้ามไฟล์ซ้ำ "+duplicates,0,0,false));stopSelf();});}
     }
     private void process(String origin,Job j)throws Exception{
         if(j.size<1||(j.size-1)/CHUNK+1>MAX_PARTS)throw new Permanent(400);

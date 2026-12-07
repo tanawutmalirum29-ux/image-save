@@ -26,6 +26,29 @@ public final class BundledWebUiTest {
     private static final String ORIGIN="https://vault-bundle.test";
     private ActivityScenario<MainActivity> scenario;
 
+    @Test public void transportStreamRemuxPreservesAudioVideoAndOriginal() throws Exception {
+        Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        java.io.File dir=new java.io.File(context.getCacheDir(),"vault-video-imports");assertTrue(dir.isDirectory()||dir.mkdirs());
+        java.io.File source=new java.io.File(dir,"fixture-source.ts");
+        try(java.io.InputStream in=InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("video-import.ts");java.io.OutputStream out=new java.io.FileOutputStream(source)){
+            byte[] buffer=new byte[4096];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+        }
+        long size=source.length();
+        android.net.Uri input=androidx.core.content.FileProvider.getUriForFile(context,context.getPackageName()+".video-import",source,"recording.mp4");
+        android.net.Uri[] output=null;
+        try{
+            output=VideoImport.prepare(context,new android.net.Uri[]{input},message->{});
+            assertNotEquals(input,output[0]);assertEquals("video/mp4",context.getContentResolver().getType(output[0]));
+            try(android.database.Cursor c=context.getContentResolver().query(output[0],new String[]{android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE},null,null,null)){assertNotNull(c);assertTrue(c.moveToFirst());assertEquals("recording.mp4",c.getString(0));assertTrue(c.getLong(1)>0);}
+            android.media.MediaExtractor extractor=new android.media.MediaExtractor();
+            try{extractor.setDataSource(context,output[0],null);boolean audio=false,video=false;
+                for(int i=0;i<extractor.getTrackCount();i++){String mime=extractor.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);audio|="audio/mp4a-latm".equals(mime);video|="video/avc".equals(mime);extractor.selectTrack(i);}
+                assertTrue(audio);assertTrue(video);int samples=0;while(extractor.getSampleTrackIndex()>=0){samples++;extractor.advance();}assertTrue(samples>10);
+            }finally{extractor.release();}
+            assertEquals(size,source.length());assertArrayEquals(new android.net.Uri[]{output[0]},VideoImport.prepare(context,output,message->{}));
+        }finally{VideoImport.deletePrepared(context,output);assertTrue(source.exists());assertTrue(source.delete());}
+    }
+
     @Test public void bundledScreenAndSettingsWorkWithoutAWebServer() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
         SharedPreferences prefs=context.getSharedPreferences("vault-config",Context.MODE_PRIVATE);

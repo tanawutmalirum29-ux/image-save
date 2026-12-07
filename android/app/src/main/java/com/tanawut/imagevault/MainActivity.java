@@ -38,6 +38,9 @@ public final class MainActivity extends Activity {
     private int generation;
     private ValueCallback<Uri[]> picker;
     private Uri[] uploadSelection;
+    private boolean mediaPicker;
+    private java.util.concurrent.Future<?> videoPreparation;
+    private final ExecutorService videoImports=Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private final ExecutorService exports=Executors.newSingleThreadExecutor();
     private volatile int exportEpoch;
@@ -54,6 +57,7 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         prefs=getSharedPreferences("vault-config",MODE_PRIVATE);
+        VideoImport.cleanStaleOnce(this);
         root=new FrameLayout(this);root.setBackgroundColor(BG);setContentView(root);
         if(Build.VERSION.SDK_INT>=30)root.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
@@ -105,12 +109,16 @@ public final class MainActivity extends Activity {
             @Override public void onHideCustomView(){hideFullScreenView();}
             @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams params){
                 if(!allowed(Uri.parse(view.getUrl())))return false;
+                if(videoPreparation!=null)return false;
                 if(picker!=null)picker.onReceiveValue(null);
-                uploadSelection=null;picker=callback;Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                picker=callback;Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");
                 String[] types=params.getAcceptTypes();
-                if(types!=null&&types.length>0&&!java.util.Arrays.asList(types).contains("")&&!java.util.Arrays.asList(types).contains("*/*")){
-                    intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/png","image/jpeg","image/webp","video/mp4","video/webm","video/quicktime"});
+                // Document providers may mislabel MPEG-TS as MP4, text or
+                // octet-stream. Permit selection and inspect the actual bytes.
+                mediaPicker=types!=null&&String.join(",",types).contains("video/");
+                if(!mediaPicker&&types!=null&&types.length>0&&!java.util.Arrays.asList(types).contains("")&&!java.util.Arrays.asList(types).contains("*/*")){
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES,types);
                 }
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);picking=true;pickerStarted=SystemClock.elapsedRealtime();
                 try{startActivityForResult(intent,PICK);}catch(ActivityNotFoundException ex){picking=false;picker.onReceiveValue(null);picker=null;}
@@ -333,7 +341,12 @@ public final class MainActivity extends Activity {
             CookieManager.getInstance().flush();target.loadUrl(bundledHome);
         });
     }
-    private void disposeWeb(){hideFullScreenView();uploadSelection=null;generation++;if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}}
+    private void releaseSelection(){VideoImport.deletePrepared(this,uploadSelection);uploadSelection=null;}
+    private void cancelVideoPreparation(){
+        if(videoPreparation!=null){videoPreparation.cancel(true);videoPreparation=null;}
+        if(picker!=null){picker.onReceiveValue(null);picker=null;}
+    }
+    private void disposeWeb(){hideFullScreenView();generation++;cancelVideoPreparation();if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}releaseSelection();}
 
     private void hideCover(){if(cover!=null){root.removeView(cover);cover=null;}}
     private void showCover(){hideCover();TextView t=text("Image Vault",22);t.setGravity(Gravity.CENTER);t.setBackgroundColor(BG);cover=t;root.addView(t,new FrameLayout.LayoutParams(-1,-1));}
@@ -349,9 +362,34 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;
         if(expired){if(picker!=null){picker.onReceiveValue(null);picker=null;}reopen=true;disposeWeb();return;}
         hideCover();
-        if(picker!=null){Uri[] uris=null;if(result==RESULT_OK&&data!=null){if(data.getClipData()!=null){uris=new Uri[data.getClipData().getItemCount()];for(int i=0;i<uris.length;i++)uris[i]=data.getClipData().getItemAt(i).getUri();}else if(data.getData()!=null)uris=new Uri[]{data.getData()};}
-            if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())){uris=null;break;}uploadSelection=uris==null?null:uris.clone();picker.onReceiveValue(uris);picker=null;}
+        if(picker==null)return;
+        Uri[] uris=null;
+        if(result==RESULT_OK&&data!=null){
+            if(data.getClipData()!=null){uris=new Uri[data.getClipData().getItemCount()];for(int i=0;i<uris.length;i++)uris[i]=data.getClipData().getItemAt(i).getUri();}
+            else if(data.getData()!=null)uris=new Uri[]{data.getData()};
+        }
+        if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())){uris=null;break;}
+        if(uris==null){picker.onReceiveValue(null);picker=null;return;}
+        if(!mediaPicker){releaseSelection();picker.onReceiveValue(uris);picker=null;return;}
+        if(uris.length>30){picker.onReceiveValue(null);picker=null;Toast.makeText(this,"เลือกได้สูงสุด 30 ไฟล์ต่อชุด",Toast.LENGTH_LONG).show();return;}
+        final Uri[] selected=uris;final int g=generation;final ValueCallback<Uri[]> callback=picker;
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setGravity(Gravity.CENTER);panel.setPadding(dp(24),dp(24),dp(24),dp(24));panel.setBackgroundColor(BG);
+        ProgressBar progress=new ProgressBar(this);panel.addView(progress);TextView status=text("กำลังตรวจรูปแบบวิดีโอ…",16);status.setGravity(Gravity.CENTER);panel.addView(status);
+        Button cancel=new Button(this);cancel.setText("ยกเลิก");panel.addView(cancel);cover=panel;root.addView(panel,new FrameLayout.LayoutParams(-1,-1));
+        cancel.setOnClickListener(v->{cancelVideoPreparation();hideCover();});
+        videoPreparation=videoImports.submit(()->{
+            Uri[] prepared=null;String error=null;
+            try{prepared=VideoImport.prepare(getApplicationContext(),selected,info->runOnUiThread(()->{if(g==generation&&picker==callback)status.setText(info);}));}
+            catch(Exception ex){error=ex.getMessage()==null?"เตรียมวิดีโอไม่สำเร็จ":ex.getMessage();}
+            final Uri[] ready=prepared;final String failure=error;
+            runOnUiThread(()->{
+                if(g!=generation||picker!=callback||isFinishing()||isDestroyed()){VideoImport.deletePrepared(this,ready);return;}
+                videoPreparation=null;picker=null;hideCover();
+                if(failure!=null){callback.onReceiveValue(null);Toast.makeText(this,failure,Toast.LENGTH_LONG).show();if(web!=null&&foreground)web.evaluateJavascript("window.vaultVideoImportError?.("+JSONObject.quote(failure)+")",null);return;}
+                releaseSelection();uploadSelection=ready.clone();callback.onReceiveValue(ready);
+            });
+        });
     }
-    @Override public void onBackPressed(){if(fullScreenView!=null){hideFullScreenView();return;}if(web!=null){web.evaluateJavascript("if(window.vaultHandleBack){if(!window.vaultHandleBack())window.dispatchEvent(new Event('vault-native-lock'))}else{const d=document.querySelector('dialog[open]');if(d){if(d.dataset.busy!=='1')d.close()}else window.dispatchEvent(new Event('vault-native-lock'))}",null);}else super.onBackPressed();}
-    @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}disposeWeb();foreground=false;invalidateExport();exports.shutdown();super.onDestroy();}
+    @Override public void onBackPressed(){if(videoPreparation!=null){cancelVideoPreparation();hideCover();return;}if(fullScreenView!=null){hideFullScreenView();return;}if(web!=null){web.evaluateJavascript("if(window.vaultHandleBack){if(!window.vaultHandleBack())window.dispatchEvent(new Event('vault-native-lock'))}else{const d=document.querySelector('dialog[open]');if(d){if(d.dataset.busy!=='1')d.close()}else window.dispatchEvent(new Event('vault-native-lock'))}",null);}else super.onBackPressed();}
+    @Override protected void onDestroy(){if(picker!=null){picker.onReceiveValue(null);picker=null;}disposeWeb();foreground=false;invalidateExport();exports.shutdown();videoImports.shutdownNow();super.onDestroy();}
 }
