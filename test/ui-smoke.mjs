@@ -99,7 +99,7 @@ async function fixture(width = 393, scenario = 'current') {
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:!scenario.startsWith('ui-update-'),limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     if(scenario.startsWith('ui-update-')){
-      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'1.0.0-ui.18',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
+      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'1.0.0-ui.19',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
@@ -385,7 +385,7 @@ try {
       await page.waitForFunction(()=>document.getElementById('uiUpdateStatus').textContent.includes('ดาวน์โหลด UI ใหม่แล้ว'));
       assert.ok((await page.locator('#uiUpdateGroup').innerText()).includes('เน็ตมือถือ'));
       assert.equal(await page.evaluate(()=>window.__nativeFixture.uiCalls.filter(op=>op==='auto'||op==='check').length),1,'automatic check must not duplicate at launch');
-      if(code===17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('1.0.0-ui.18'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ui.18'));}
+      if(code===17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('1.0.0-ui.19'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ui.19'));}
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
