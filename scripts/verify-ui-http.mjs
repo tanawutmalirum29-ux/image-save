@@ -6,7 +6,7 @@ import {ASSETS} from './pack-android-web.mjs';
 const origin=process.argv[2];
 if(!origin)throw Error('Usage: node scripts/verify-ui-http.mjs <origin>');
 const current=Number(readFileSync(new URL('../android/version.properties',import.meta.url),'utf8').match(/^VERSION_CODE=(\d+)$/m)?.[1]);
-const versions=[...new Set([16,17,current].filter(v=>v<=current))];
+const versions=[...new Set([16,17,18,current].filter(v=>v<=current))];
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 async function get(path){
   const response=await fetch(new URL(path,origin),{redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});

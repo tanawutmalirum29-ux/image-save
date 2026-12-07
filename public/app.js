@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'19';
+  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'20';
   const UI_REVISION=document.querySelector('meta[name="vault-ui-revision"]')?.content||'dev';
   const nativeCode=Number(/^\/__vault_app__\/(\d+)\/index\.html$/.exec(location.pathname)?.[1]||0),bundledShell=nativeCode>0;
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
@@ -95,13 +95,32 @@
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtBytes=n=>{let v=Number(n)||0,i=0,u=['B','KB','MB','GB','TB'];while(v>=1024&&i<u.length-1){v/=1024;i++;}return v.toFixed(i?1:0)+' '+u[i];};
   const video=x=>String(x?.mime||'').startsWith('video/');
-  const fileType=f=>f.type||({mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp'}[f.name.split('.').pop().toLowerCase()]||'');
+  // Detect the actual file type rather than trusting MIME or filename.
+  async function inspectUpload(file){
+    if(!Number.isSafeInteger(file.size)||file.size<1)throw Error('ขนาดไฟล์ไม่ถูกต้อง');
+    const bytes=new Uint8Array(await file.slice(0,2048).arrayBuffer());
+    const matches=(at,signature)=>signature.every((n,i)=>bytes[at+i]===n);
+    const transport=[188,192,204].some(step=>[0,4].some(at=>[0,1,2,3].every(i=>bytes[at+step*i]===0x47)));
+    if(transport)throw Error('ไฟล์นี้เป็น MPEG-TS จริง แม้ชื่อจะเป็น MP4 · เลือกไฟล์ผ่านแอปเวอร์ชัน 1.0.2 ขึ้นไปเพื่อแปลงเป็น MP4 ก่อนอัปโหลด');
+    let mime,ext;
+    if(bytes.length>=24&&matches(0,[137,80,78,71,13,10,26,10]))[mime,ext]=['image/png','png'];
+    else if(bytes.length>=4&&matches(0,[255,216,255]))[mime,ext]=['image/jpeg','jpg'];
+    else if(bytes.length>=16&&matches(0,[82,73,70,70])&&matches(8,[87,69,66,80]))[mime,ext]=['image/webp','webp'];
+    else if(bytes.length>=16&&matches(4,[102,116,121,112])){
+      [mime,ext]=matches(8,[113,116,32,32])?['video/quicktime','mov']:['video/mp4','mp4'];
+    }else if(bytes.length>=8&&matches(0,[26,69,223,163]))[mime,ext]=['video/webm','webm'];
+    else throw Error('ไม่รองรับชนิดไฟล์หรือข้อมูลภายในไฟล์ไม่สมบูรณ์');
+    let name=file.name.replace(/\.(?:ts|mts|m2ts)$/i,'');
+    if(!(ext==='jpg'?/\.jpe?g$/i:new RegExp('\\.'+ext+'$','i')).test(name))name=name.replace(/\.(?:png|jpe?g|webp|mp4|webm|mov)$/i,'')+'.'+ext;
+    return {name,mime,size:file.size};
+  }
+  window.vaultVideoImportError=error=>{if(state.signedIn&&$('uploadPanel').open)message('uploadStatus',String(error));};
   function clearVideo(){exitMediaFullscreen();clearTimeout(videoHideTimer);const v=$('viewerVideo');v.pause();v.removeAttribute('src');v.load();hidden('viewerVideo',true);hidden('videoControls',true);message('videoError');}
   function fmtGB(n){return n>=1e12?(n/1e12).toFixed(3)+' TB':(n/1e9).toFixed(3)+' GB';}
   async function loadStorage(){
     if(!state.signedIn)return;
-    try{const q=await api('/api/storage');state.storage=q;$('storageLabel').textContent=fmtGB(q.usedBytes)+' / '+fmtGB(q.limitBytes);$('storageProgress').max=q.limitBytes;$('storageProgress').value=Math.min(q.usedBytes,q.limitBytes);$('storageBox').dataset.full=String(q.remainingBytes<=0);$('storageNote').textContent=q.remainingBytes>0?'เหลือ '+fmtGB(q.remainingBytes)+(q.reserveBytes>0?' · สำรอง '+fmtBytes(q.reserveBytes):''):'พื้นที่เต็ม · ลบไฟล์หรือเพิ่มโควตาก่อนอัปโหลด';$('uploadLimitHint').textContent='PNG, JPEG, WebP, MP4, WebM, MOV · '+(Number.isSafeInteger(q.maxUploadBytes)?'ไฟล์ใหญ่ได้ตามพื้นที่ว่าง (ขณะนี้ '+fmtGB(q.maxUploadBytes)+')':'ขนาดตามพื้นที่ว่างในคลัง');}
-    catch(e){if(state.signedIn){state.storage=null;$('storageLabel').textContent='ตรวจสอบไม่ได้';$('storageNote').textContent=e.message;$('uploadLimitHint').textContent='PNG, JPEG, WebP, MP4, WebM, MOV · ขนาดตามพื้นที่ว่างในคลัง';}}
+    try{const q=await api('/api/storage');state.storage=q;$('storageLabel').textContent=fmtGB(q.usedBytes)+' / '+fmtGB(q.limitBytes);$('storageProgress').max=q.limitBytes;$('storageProgress').value=Math.min(q.usedBytes,q.limitBytes);$('storageBox').dataset.full=String(q.remainingBytes<=0);$('storageNote').textContent=q.remainingBytes>0?'เหลือ '+fmtGB(q.remainingBytes)+(q.reserveBytes>0?' · สำรอง '+fmtBytes(q.reserveBytes):''):'พื้นที่เต็ม · ลบไฟล์หรือเพิ่มโควตาก่อนอัปโหลด';$('uploadLimitHint').textContent='PNG, JPEG, WebP, MP4, WebM, MOV · TS แปลงผ่านแอป Android · '+(Number.isSafeInteger(q.maxUploadBytes)?'ไฟล์ใหญ่ได้ตามพื้นที่ว่าง (ขณะนี้ '+fmtGB(q.maxUploadBytes)+')':'ขนาดตามพื้นที่ว่างในคลัง');}
+    catch(e){if(state.signedIn){state.storage=null;$('storageLabel').textContent='ตรวจสอบไม่ได้';$('storageNote').textContent=e.message;$('uploadLimitHint').textContent='PNG, JPEG, WebP, MP4, WebM, MOV · TS แปลงผ่านแอป Android · ขนาดตามพื้นที่ว่างในคลัง';}}
   }
   const fmtDate=n=>n?new Date(n).toLocaleString('th-TH'):'ไม่ทราบวันที่';
   const hidden=(id,value)=>$(id).classList.toggle('hidden',value);
@@ -171,7 +190,7 @@
   }
   const packagedVersion=document.querySelector('meta[name="vault-apk-version"]')?.content||'';
   const displayUi=value=>'ImageVaultUI '+String(value).split('.').at(-1);
-  let uiSource='',apkVersion=bundledShell?(packagedVersion||({16:'1.0.0-alpha.16',17:'1.0.0-alpha.17',18:'1.0.1'})[nativeCode]||''):'',updateBusy=false,resetUi=false,lastAuto=0,updateTimer,legacyStaged=false;
+  let uiSource='',apkVersion=bundledShell?(packagedVersion||({16:'1.0.0-alpha.16',17:'1.0.0-alpha.17',18:'1.0.1',19:'1.0.2'})[nativeCode]||''):'',updateBusy=false,resetUi=false,lastAuto=0,updateTimer,legacyStaged=false;
   const uiUpdateMessages={bundled:'ใช้หน้าจอที่ติดมากับ APK',cached:'ใช้ UI ที่บันทึกในเครื่อง',checking:'กำลังตรวจสอบและดาวน์โหลดเฉพาะไฟล์ UI ที่เปลี่ยน…',ready:'ดาวน์โหลด UI ใหม่แล้ว · ออกจากแอปและเปิดใหม่เพื่อใช้',unchanged:'UI ในเครื่องตรงกับเซิร์ฟเวอร์แล้ว',offline:'ไม่มีอินเทอร์เน็ต · ใช้หน้าจอเดิมได้',wifi:'เชื่อมต่ออินเทอร์เน็ตเพื่อตรวจอัปเดต',busy:'กำลังตรวจสอบอยู่ · จะลองใหม่อัตโนมัติ',throttled:'ตรวจสอบอัตโนมัติแล้ว',unavailable:'ยังรับ UI ใหม่ไม่ได้ · หน้าจอเดิมและข้อมูลออฟไลน์ยังอยู่',reset:'คืน UI จาก APK แล้ว · ออกจากแอปและเปิดใหม่'};
   const legacyUpdateKey='vault-ui-auto-'+nativeCode;
   function renderVersions(){
@@ -481,7 +500,8 @@
     if(!window.VaultUpload||state.uploading||!state.files.length)return;
     const epoch=state.epoch;state.uploading=true;lockDialog('uploadPanel',true);for(const id of ['backgroundUpload','uploadButton','files','uploadAlbum','cancelUpload','uploadQueue'])$(id).disabled=true;message('uploadStatus','กำลังเตรียมคิวอัปโหลด…');
     try{
-      const selected=[...state.files],files=selected.map(f=>({name:f.name,mime:fileType(f),size:f.size}));
+      const selected=[...state.files],files=[];
+      for(const file of selected){try{files.push(await inspectUpload(file));}catch(e){throw Error(file.name+': '+e.message);}}
       const net=await syncNativePolicy();if(epoch!==state.epoch)throw Error('แอปถูกล็อก');
       const uploadCap=net.wifi?prefs.wifiUp:prefs.mobileUp;if(uploadCap>0&&!net.limiter)throw Error('แอปรุ่นนี้ยังจำกัดอัปโหลดไม่ได้ · อัปเดต APK หรือเลือกเต็มความเร็ว');
       if(uploadCap>0&&files.reduce((n,f)=>n+f.size,0)/uploadCap/1000>19800&&!await askConfirm('ที่ความเร็ว '+uploadCap+' KB/s งานอาจเกินเวลาพื้นหลัง 6 ชั่วโมง ต้องเพิ่มความเร็วระหว่างทำงานหรือใช้ Wi-Fi ต้องการเริ่มหรือไม่?'))throw Error('ยังไม่ได้ส่งเข้าคิว');
@@ -536,8 +556,8 @@
   drop.ondragover=e=>{e.preventDefault();if(!state.uploading)drop.classList.add('drag');};
   drop.ondragleave=()=>drop.classList.remove('drag');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');if(!state.uploading){setFiles(e.dataTransfer.files);$('backgroundUpload').disabled=true;}};
-  async function uploadLargeWeb(file,mime,album,epoch){
-    const {tickets:[{ticket,chunkSize}]}=await api('/api/upload-tickets',{method:'POST',body:JSON.stringify({protocol:2,album,files:[{name:file.name,mime,size:file.size}]})});
+  async function uploadLargeWeb(file,mime,album,epoch,name=file.name){
+    const {tickets:[{ticket,chunkSize}]}=await api('/api/upload-tickets',{method:'POST',body:JSON.stringify({protocol:2,album,files:[{name,mime,size:file.size}]})});
     if(chunkSize!==16*1024*1024)throw Error('เซิร์ฟเวอร์ยังไม่รองรับอัปโหลดขนาดใหญ่');
     const call=async(action,index,body)=>{
       if(action!=='cancel'&&(state.epoch!==epoch||!state.signedIn))throw Error('แอปถูกล็อกแล้ว');
@@ -567,12 +587,12 @@
         if(epoch!==state.epoch||!state.signedIn)break;
         message('uploadStatus','กำลังอัปโหลด '+(i+1)+'/'+files.length+' · '+file.name);
         try{
-          const mime=fileType(file);if(!['image/png','image/jpeg','image/webp','video/mp4','video/webm','video/quicktime'].includes(mime))throw Error('ไม่รองรับชนิดไฟล์');
-          if(!Number.isSafeInteger(file.size)||file.size<1)throw Error('ขนาดไฟล์ไม่ถูกต้อง');
-          const check=await api('/api/upload-check?'+new URLSearchParams({name:file.name,mime}));
+          const {mime,name}=await inspectUpload(file);
+          if(epoch!==state.epoch||!state.signedIn)throw Error('แอปถูกล็อก');
+          const check=await api('/api/upload-check?'+new URLSearchParams({name,mime}));
           if(check.duplicate){await adopt(file,mime,check);progress.value=i+1;continue;}
-          const result=file.size>LEGACY_MAX?await uploadLargeWeb(file,mime,album,epoch):await api('/api/images'+(album?'?album='+encodeURIComponent(album):''),{method:'POST',body:file,headers:{'content-type':mime,'x-image-name':encodeURIComponent(file.name)}});
-          if(result.duplicate)await adopt(file,mime,result);else{ok++;if(prefs.keepUpload&&local.ready()&&epoch===state.epoch){try{if(!result.id)throw Error('ไม่ได้รับ ID ไฟล์');await local.save({id:result.id,name:result.name||file.name,mime,sizeBytes:file.size,createdAt:result.createdAt||Date.now(),archivedAt:result.archivedAt||0},file,(n,total)=>message('uploadStatus','เก็บสำเนาจากเครื่อง '+file.name+' · '+Math.round(n*100/total)+'%'));kept++;}catch(err){localWarnings.push(file.name+': '+err.message);}}}if(result.warning)failed.push(file.name+': '+result.warning);
+          const result=file.size>LEGACY_MAX?await uploadLargeWeb(file,mime,album,epoch,name):await api('/api/images'+(album?'?album='+encodeURIComponent(album):''),{method:'POST',body:file,headers:{'content-type':mime,'x-image-name':encodeURIComponent(name)}});
+          if(result.duplicate)await adopt(file,mime,result);else{ok++;if(prefs.keepUpload&&local.ready()&&epoch===state.epoch){try{if(!result.id)throw Error('ไม่ได้รับ ID ไฟล์');await local.save({id:result.id,name:result.name||name,mime,sizeBytes:file.size,createdAt:result.createdAt||Date.now(),archivedAt:result.archivedAt||0},file,(n,total)=>message('uploadStatus','เก็บสำเนาจากเครื่อง '+file.name+' · '+Math.round(n*100/total)+'%'));kept++;}catch(err){localWarnings.push(file.name+': '+err.message);}}}if(result.warning)failed.push(file.name+': '+result.warning);
         }catch(e){failed.push(file.name+': '+e.message);retry.push(file);}
         progress.value=i+1;
       }

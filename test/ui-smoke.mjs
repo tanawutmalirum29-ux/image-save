@@ -77,7 +77,7 @@ const server = createServer(async (request, response) => {
       }
       return json(404, { error: 'Unhandled fixture endpoint' });
     }
-    const assetPath=url.pathname.replace(/^\/__vault_app__\/(?:16|17|18)\//,'/');
+    const assetPath=url.pathname.replace(/^\/__vault_app__\/(?:16|17|18|19)\//,'/');
     const path = resolve(publicDir, '.' + (assetPath === '/' ? '/index.html' : assetPath));
     if (!path.startsWith(publicDir + '/')) return json(403, { error: 'Forbidden' });
     const content = await readFile(path);
@@ -99,7 +99,7 @@ async function fixture(width = 393, scenario = 'current') {
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:!scenario.startsWith('ui-update-'),limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     if(scenario.startsWith('ui-update-')){
-      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'20',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
+      state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-19')?'1.0.2':scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:'21',pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
@@ -398,19 +398,41 @@ try {
       assert.equal(saved.rows.length,2);assert.equal(saved.rows.find(x=>x.id===item.id).pendingUpload,false);assert.equal(saved.rows.find(x=>x.id===saved.tickets[1].id).pendingUpload,true);assert.ok(!saved.rows.some(x=>x.id===saved.tickets[0].id));assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
-  for(const code of [16,17,18])await check('automatic-ui-update-and-active-version-'+code,async()=>{
+  for(const code of [16,17,18,19])await check('automatic-ui-update-and-active-version-'+code,async()=>{
     const {context,page,errors}=await fixture(393,'ui-update-'+code);
     try{
       await page.waitForFunction(code=>window.__nativeFixture.uiCalls.includes(code===16?'check':'auto'),code);
       await page.locator('#offlineSettings').click();await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
-      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('เวอร์ชัน '+(code===18?'1.0.1':'1.0.0-alpha.'+code)));
-      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI 19'));
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('เวอร์ชัน '+(code===19?'1.0.2':code===18?'1.0.1':'1.0.0-alpha.'+code)));
+      assert.ok((await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI 20'));
       await page.waitForFunction(()=>document.getElementById('uiUpdateStatus').textContent.includes('ดาวน์โหลด UI ใหม่แล้ว'));
       assert.ok((await page.locator('#uiUpdateGroup').innerText()).includes('เน็ตมือถือ'));
       assert.equal(await page.evaluate(()=>window.__nativeFixture.uiCalls.filter(op=>op==='auto'||op==='check').length),1,'automatic check must not duplicate at launch');
-      if(code>=17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('ImageVaultUI 20'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI 20'));}
-      if(code===18)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.1 · ImageVaultUI 19');
+      if(code>=17){assert.ok((await page.locator('#uiUpdatePending').innerText()).includes('ImageVaultUI 21'));assert.ok(!(await page.locator('#appVersionStatus').innerText()).includes('ImageVaultUI 21'));}
+      if(code===18)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.1 · ImageVaultUI 20');
+      if(code===19)assert.equal(await page.locator('#appVersionStatus').innerText(),'เวอร์ชัน 1.0.2 · ImageVaultUI 20');
       assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('mpeg-ts-rejected-before-upload-and-mislabeled-mp4-normalized',async()=>{
+    const {context,page,errors}=await fixture();
+    try{
+      await page.locator('#toggleUpload').click();
+      const ts=Buffer.alloc(188*5);for(let i=0;i<5;i++)ts[i*188]=0x47;
+      await page.locator('#files').setInputFiles({name:'renamed.mp4',mimeType:'video/mp4',buffer:ts});
+      const start=requests.length;
+      await page.locator('#backgroundUpload').click();
+      await page.waitForFunction(()=>document.getElementById('uploadStatus').textContent.includes('MPEG-TS'));
+      assert.ok(!requests.slice(start).some(r=>r.path==='/api/upload-tickets'));
+      await page.locator('#uploadButton').click();
+      await page.waitForFunction(()=>document.getElementById('uploadStatus').textContent.includes('MPEG-TS'));
+      assert.ok(!requests.slice(start).some(r=>r.path==='/api/upload-check'||r.path==='/api/upload-tickets'));
+      const mp4=Buffer.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+      await page.locator('#files').setInputFiles({name:'recording.mp4.ts',mimeType:'video/mp2t',buffer:mp4});
+      await page.locator('#backgroundUpload').click();
+      await page.waitForFunction(()=>window.__nativeFixture.lastUpload?.[0]?.name==='recording.mp4');
+      const tickets=await page.evaluate(()=>window.__nativeFixture.lastUpload);
+      assert.equal(tickets[0].mime,'video/mp4');assert.equal(tickets[0].size,mp4.length);assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
   await check('native-upload-error-is-shown', async () => {

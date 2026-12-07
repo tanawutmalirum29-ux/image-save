@@ -114,6 +114,12 @@ jobs:
           java -cp "$RUNNER_TEMP/vault-origin-check" com.tanawut.imagevault.TransferPacerCheck
           javac -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$RUNNER_TEMP/vault-origin-check" android/app/src/main/java/com/tanawut/imagevault/DownloadSpool.java android/checks/DownloadSpoolCheck.java
           java -cp "$RUNNER_TEMP/vault-origin-check:$ANDROID_HOME/platforms/android-35/android.jar" com.tanawut.imagevault.DownloadSpoolCheck
+      - name: Generate synthetic MPEG-TS Android test fixture
+        if: "!startsWith(github.ref, 'refs/tags/android-v')"
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          mkdir -p android/app/src/androidTest/assets
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=blue:s=160x90:r=15 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 1.2 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 15 -c:a aac -f mpegts -y android/app/src/androidTest/assets/video-import.ts
       - name: Build debug APK
         if: "!startsWith(github.ref, 'refs/tags/android-v')"
         run: gradle --no-daemon -p android assembleDebug lintDebug assemblePreview lintPreview
