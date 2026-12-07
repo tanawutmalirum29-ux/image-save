@@ -28,7 +28,7 @@ final class BundledWebShell {
         h.put("X-Frame-Options","DENY");
         h.put("Cross-Origin-Resource-Policy","same-origin");
         h.put("Permissions-Policy","camera=(), microphone=(), geolocation=()");
-        h.put("Content-Security-Policy","default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+        h.put("Content-Security-Policy","default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'");
         headers=Collections.unmodifiableMap(h);
     }
     String home(){return origin+WebShellPolicy.prefix(version)+"index.html";}

@@ -125,6 +125,7 @@ async function fixture(width = 393, scenario = 'current') {
   await page.locator('#password').fill(password);
   await page.locator('#loginButton').click();
   await page.waitForFunction(() => !document.getElementById('appView').classList.contains('hidden') && document.getElementById('galleryTotal').textContent.includes('75') && window.VaultOffline.ready(), null, { timeout: 15000 });
+  await page.evaluate(() => document.fonts.ready.then(() => true));
   return { context, page, errors };
 }
 
@@ -150,7 +151,13 @@ try {
       assert.equal(await page.locator('#offlineSettings').evaluate(element => Boolean(element.closest('details'))), false, 'Settings must be directly accessible without opening a menu');
       await visibleAndHit(page.locator('#offlineSettings'), 'Settings button');
       assert.match(await page.locator('#offlineSettings').innerText(), /ตั้งค่า/);
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Gallery must not overflow horizontally');
+      const layout = await page.evaluate(() => ({
+        documentWidth: document.documentElement.scrollWidth,
+        viewportWidth: innerWidth,
+        thaiFontReady: [...document.fonts].some(face => face.family.includes('Vault Thai') && face.status === 'loaded')
+      }));
+      assert.ok(layout.thaiFontReady, 'Thai labels must render using the offline shell font');
+      assert.ok(layout.documentWidth <= layout.viewportWidth + 1, 'Gallery overflows: ' + JSON.stringify(layout));
       await page.screenshot({ path: join(artifacts, `gallery-${width}.png`) });
       await page.evaluate(() => window.scrollTo(0, 900));
       await visibleAndHit(page.locator('#offlineSettings'), 'Settings button while gallery is scrolled');
