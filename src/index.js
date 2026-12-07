@@ -167,6 +167,7 @@ function objectKey(userId, id, mime, createdAt = Date.now()) {
   return ext ? `users/${userId}/images/${order}_${id}.${ext}` : '';
 }
 function indexKey(userId, id) { return `users/${userId}/indexes/${id}.json`; }
+function videoCoverKey(userId, id) { return `users/${userId}/covers/${id}.webp`; }
 async function getObjectKey(bucket, userId, id) {
   const index = await bucket.get(indexKey(userId, id));
   if (index) {
@@ -957,6 +958,26 @@ async function handleViewer(request, env, url) {
   }
   const proof = /^\/api\/images\/([0-9a-f-]{36})\/offline-proof$/i.exec(url.pathname);
   if(proof&&request.method==='GET'&&ID_RE.test(proof[1]))return offlineProof(env.IMAGE_BUCKET,owner,proof[1],url);
+  const cover = /^\/api\/images\/([0-9a-f-]{36})\/cover$/i.exec(url.pathname);
+  if(cover&&ID_RE.test(cover[1])){
+    const id=cover[1],key=await getObjectKey(env.IMAGE_BUCKET,owner,id);
+    const source=key&&await env.IMAGE_BUCKET.head(key);
+    if(!source||!String(source.customMetadata?.mime||source.httpMetadata?.contentType).startsWith('video/'))return json({error:'ไม่พบวิดีโอ'},404);
+    const path=videoCoverKey(owner,id);
+    if(request.method==='GET'){
+      const image=await env.IMAGE_BUCKET.get(path);
+      if(!image)return json({error:'ยังไม่ได้เลือกภาพปก'},404);
+      return new Response(image.body,{headers:{'content-type':'image/webp','cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','referrer-policy':'no-referrer'}});
+    }
+    if(request.method==='PUT'){
+      if(Number(request.headers.get('content-length')||0)>256*1024)return json({error:'ภาพปกใหญ่เกินไป'},413);
+      const bytes=new Uint8Array(await request.arrayBuffer());
+      if(bytes.length<20||bytes.length>256*1024||String.fromCharCode(...bytes.slice(0,4))!=='RIFF'||String.fromCharCode(...bytes.slice(8,12))!=='WEBP')return json({error:'ภาพปกต้องเป็น WebP ขนาดไม่เกิน 256 KB'},400);
+      await env.IMAGE_BUCKET.put(path,bytes,{httpMetadata:{contentType:'image/webp',cacheControl:'private, no-store'}});
+      return json({ok:true});
+    }
+    return json({error:'Method not allowed'},405);
+  }
   const media = /^\/api\/images\/([0-9a-f-]{36})(?:\/file)?$/i.exec(url.pathname);
   if (media) {
     const [, id] = media;
@@ -987,6 +1008,7 @@ async function handleViewer(request, env, url) {
       const key = await getObjectKey(env.IMAGE_BUCKET, owner, id);
       if (key) await env.IMAGE_BUCKET.delete(key);
       await env.IMAGE_BUCKET.delete(indexKey(owner, id));
+      await env.IMAGE_BUCKET.delete(videoCoverKey(owner, id));
       return json({ ok: true });
     }
   }

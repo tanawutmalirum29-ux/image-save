@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'21';
+  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'22';
   const UI_REVISION=document.querySelector('meta[name="vault-ui-revision"]')?.content||'dev';
   const nativeCode=Number(/^\/__vault_app__\/(\d+)\/index\.html$/.exec(location.pathname)?.[1]||0),bundledShell=nativeCode>0;
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
@@ -432,7 +432,22 @@
     if(previewBusy)return;previewBusy=true;
     try{while(previewQueue.length){
       const el=previewQueue.shift(),epoch=previewEpoch,session=state.epoch;if(!el.isConnected||!state.signedIn)continue;
-      const cached=covers.get(el.dataset.coverKey)||await savedCover(el.dataset.videoCover,el.dataset.coverKey);if(epoch!==previewEpoch||session!==state.epoch||!el.isConnected)continue;if(cached){const img=new Image();img.className='video-cover';img.alt='';img.src=cached;el.prepend(img);continue;}
+      let cached=covers.get(el.dataset.coverKey);
+      if(!localView()&&navigator.onLine){
+        try{
+          const response=await fetch(imgURL(el.dataset.videoCover)+'/cover',{cache:'no-store',credentials:'same-origin'});
+          if(response.ok){
+            const blob=await response.blob();
+            if(blob.type==='image/webp'&&blob.size<=256*1024){
+              cached=await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>resolve(null);reader.readAsDataURL(blob);});
+              if(cached&&epoch===previewEpoch&&session===state.epoch){covers.put(el.dataset.coverKey,cached);rememberCover(state.items.find(x=>x.id===el.dataset.videoCover),el.dataset.coverKey,cached);}
+            }
+          }
+        }catch{}
+      }
+      if(!cached)cached=await savedCover(el.dataset.videoCover,el.dataset.coverKey);
+      if(epoch!==previewEpoch||session!==state.epoch||!el.isConnected)continue;
+      if(cached){const img=new Image();img.className='video-cover';img.alt='';img.src=cached;el.prepend(img);continue;}
       let blobURL='',v,timer;
       try{
         let url=imgURL(el.dataset.videoCover)+'/file';
@@ -675,8 +690,67 @@
     const items=shown(),i=items.findIndex(x=>x.id===id),x=items[i];if(!x)return;
     if(localView()&&!localIds.has(id)){toast('มีเฉพาะภาพปก · เชื่อมต่ออินเทอร์เน็ตเพื่อเปิดไฟล์เต็ม');return;}state.view=id;clearVideo();revokeView();$('viewerImage').removeAttribute('src');hidden('viewerImage',video(x));let url=imgURL(id)+'/file';if(localIds.has(id)){const g=state.epoch;try{const b=await local.blob(id,x.mime);if(g!==state.epoch||state.view!==id)return;url=URL.createObjectURL(b);state.viewURL=url;}catch(e){if(g===state.epoch)toast(e.message);return;}}if(video(x)){$('viewerVideo').src=url;hidden('viewerVideo',false);hidden('videoControls',false);updateVideoControls();revealVideoControls();}else{$('viewerImage').src=url;$('viewerImage').alt=x.name;}$('viewerName').textContent=x.name;$('viewerMeta').textContent=fmtBytes(x.sizeBytes)+' · '+fmtDate(x.createdAt);
     $('viewerDetails').textContent=[[x.provider,x.model].filter(Boolean).join(' · '),x.prompt].filter(Boolean).join('\n');
-    $('viewerDownload').href=localIds.has(id)?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;if(nativeAndroid()){$('viewerDownloadLabel').textContent='บันทึกลงเครื่อง';$('viewerDownload').title='บันทึกลงแกลเลอรีมือถือ (ไม่เข้ารหัส)';}hidden('viewerRename',localView()||!navigator.onLine);hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||localIds.has(id)||!local.ready()||!navigator.onLine);$('saveLocalLabel').textContent=nativePending.has(id)?'ตรวจคิว / ทำต่อ':'โหลดออฟไลน์';$('saveLocal').disabled=manualBusy;hidden('removeLocal',!localIds.has(id));$('viewerMeta').textContent+=' · '+statusLabel(x);$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
+    $('viewerDownload').href=localIds.has(id)?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;if(nativeAndroid()){$('viewerDownloadLabel').textContent='บันทึกลงเครื่อง';$('viewerDownload').title='บันทึกลงแกลเลอรีมือถือ (ไม่เข้ารหัส)';}hidden('viewerCover',!video(x)||localView()||!navigator.onLine);hidden('viewerRename',localView()||!navigator.onLine);hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||localIds.has(id)||!local.ready()||!navigator.onLine);$('saveLocalLabel').textContent=nativePending.has(id)?'ตรวจคิว / ทำต่อ':'โหลดออฟไลน์';$('saveLocal').disabled=manualBusy;hidden('removeLocal',!localIds.has(id));$('viewerMeta').textContent+=' · '+statusLabel(x);$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
   }
+  let coverReturnTime=0,coverWasPlaying=false,coverSaving=false;
+  const coverCanvas=$('coverPreview'),coverSeek=$('coverSeek');
+  function drawCoverFrame(){
+    const video=$('viewerVideo');
+    if(!$('coverDialog').open||video.readyState<2||!video.videoWidth)return;
+    const scale=Math.min(1,384/Math.max(video.videoWidth,video.videoHeight));
+    coverCanvas.width=Math.max(1,Math.round(video.videoWidth*scale));
+    coverCanvas.height=Math.max(1,Math.round(video.videoHeight*scale));
+    coverCanvas.getContext('2d').drawImage(video,0,0,coverCanvas.width,coverCanvas.height);
+    $('coverTime').textContent=formatTime(video.currentTime);
+    $('coverSave').disabled=false;
+  }
+  $('viewerCover').onclick=()=>{
+    closeMenus();const video=$('viewerVideo');
+    if(!state.view||video.classList.contains('hidden'))return;
+    coverReturnTime=video.currentTime||0;coverWasPlaying=!video.paused;
+    video.pause();message('coverError');$('coverSave').disabled=true;
+    coverSeek.value=Number.isFinite(video.duration)&&video.duration>0?Math.round(video.currentTime/video.duration*1000):0;
+    openDialog('coverDialog');drawCoverFrame();
+  };
+  coverSeek.oninput=()=>{
+    const video=$('viewerVideo');
+    if(!Number.isFinite(video.duration)||video.duration<=0)return;
+    $('coverSave').disabled=true;
+    video.currentTime=Math.min(video.duration,Number(coverSeek.value)/1000*video.duration);
+    $('coverTime').textContent=formatTime(video.currentTime);
+  };
+  $('viewerVideo').addEventListener('seeked',drawCoverFrame);
+  $('viewerVideo').addEventListener('loadeddata',drawCoverFrame);
+  $('coverDialog').addEventListener('close',()=>{
+    if($('viewer').open){
+      const video=$('viewerVideo');
+      if(Number.isFinite(coverReturnTime))video.currentTime=coverReturnTime;
+      if(coverWasPlaying)video.play().catch(()=>{});
+    }
+  });
+  $('coverSave').onclick=async()=>{
+    if(coverSaving||!state.view||!coverCanvas.width||$('coverSave').disabled)return;
+    const id=state.view,item=state.items.find(x=>x.id===id),epoch=state.epoch;
+    if(!item||!video(item))return;
+    coverSaving=true;$('coverSave').disabled=true;message('coverError');
+    try{
+      let blob;
+      for(const quality of [.8,.6,.4]){
+        blob=await new Promise(resolve=>coverCanvas.toBlob(resolve,'image/webp',quality));
+        if(blob&&blob.size<=256*1024)break;
+      }
+      if(!blob||blob.type!=='image/webp'||blob.size>256*1024)throw Error('ภาพปกใหญ่เกินไป เลือกเฟรมอื่นแล้วลองใหม่');
+      await api(imgURL(id)+'/cover',{method:'PUT',headers:{'content-type':'image/webp'},body:blob});
+      if(epoch!==state.epoch||state.view!==id)return;
+      const data=coverCanvas.toDataURL('image/webp',.7),key=gallery.key(item);
+      covers.put(key,data);rememberCover(item,key,data);
+      closeDialog('coverDialog');
+      const card=$('grid').querySelector('[data-view="'+id+'"] .video-tile');
+      if(card){const image=new Image();image.className='video-cover';image.alt='';image.src=data;card.replaceChildren(image);}
+      toast('บันทึกหน้าปกคลิปแล้ว');
+    }catch(error){if(epoch===state.epoch)message('coverError',error.message);}
+    finally{coverSaving=false;if($('coverDialog').open)$('coverSave').disabled=false;}
+  };
   let savingGallery=false;
   async function exportToGallery(event){
     if(!nativeAndroid())return;

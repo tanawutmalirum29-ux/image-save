@@ -150,6 +150,28 @@ test('manual video upload, range playback, private storage and concurrent quota 
   delete e.VAULT_QUOTA;assert.equal((await upload()).status,503);
 });
 
+test('video cover is private, validates WebP, persists and is removed with video',async()=>{
+  const e=env();
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const video=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const uploaded=await call('/api/images','POST',video,{'content-type':'video/mp4','x-image-name':'cover.mp4'});
+  assert.equal(uploaded.status,201);
+  const {id}=await uploaded.json(),url='/api/images/'+id+'/cover';
+  assert.equal((await worker.fetch(req(url),e)).status,401);
+  assert.equal((await call(url)).status,404);
+  assert.equal((await call(url,'PUT',video)).status,400);
+  const webp=Uint8Array.from([82,73,70,70,16,0,0,0,87,69,66,80,86,80,56,32,0,0,0,0]);
+  assert.equal((await call(url,'PUT',webp,{'content-type':'image/webp'})).status,200);
+  const cover=await call(url);
+  assert.equal(cover.status,200);
+  assert.equal(cover.headers.get('content-type'),'image/webp');
+  assert.deepEqual([...new Uint8Array(await cover.arrayBuffer())],[...webp]);
+  assert.equal((await call('/api/images/'+id,'DELETE')).status,200);
+  assert.equal((await call(url)).status,404);
+});
+
 test('service video, quota status, repeat at capacity and rejection of new writes',async()=>{
   const e=env(), user='a'.repeat(32), id='12345678-1234-1234-1234-123456789abc';
   const base='/internal/v1/users/'+user+'/images';
