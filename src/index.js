@@ -1142,8 +1142,18 @@ export default {
       if (url.pathname.startsWith('/internal/')) return await handleInternal(request, env, url);
       if (url.pathname.startsWith('/api/')) return await handleViewer(request, env, url);
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Method not allowed' }, 405);
-      const asset = await env.ASSETS.fetch(request);
+      // Cloudflare's default HTML canonicalization redirects /index.html to
+      // its containing directory. Installed APKs deliberately reject redirects.
+      // Keep that policy intact: serve the same content-addressed HTML bytes
+      // via the canonical asset-binding path, without a client-side redirect.
+      const updateHtml = /^\/__vault_update__\/[1-9]\d*\/[a-f0-9]{64}\/index\.html$/.test(url.pathname);
+      const assetUrl = new URL(request.url);
+      if (updateHtml) assetUrl.pathname = assetUrl.pathname.slice(0, -'index.html'.length);
+      const asset = await env.ASSETS.fetch(updateHtml ? new Request(assetUrl, request) : request);
       const headers = new Headers(asset.headers);
+      if (/^\/__vault_update__\/[1-9]\d*\/manifest\.json$/.test(url.pathname)) {
+        headers.set('cache-control', 'no-cache, must-revalidate');
+      }
       headers.set('x-content-type-options', 'nosniff');
       headers.set('referrer-policy', 'no-referrer');
       headers.set('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");

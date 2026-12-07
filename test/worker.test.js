@@ -494,3 +494,30 @@ test('capabilities reports background download support only to an authenticated 
   assert.deepEqual(await probe.json(),{error:'Invalid IDs'});
   assert.equal(e.IMAGE_BUCKET.values.size,0);
 });
+
+
+test('installed APK update URL serves canonical HTML bytes without redirecting the client', async () => {
+  const e=env(), digest='a'.repeat(64), calls=[];
+  e.ASSETS={async fetch(request){
+    const path=new URL(request.url).pathname;calls.push({path,method:request.method});
+    // Model the default Workers Static Assets HTML behavior.
+    if(path.endsWith('/index.html'))return new Response(null,{status:307,headers:{location:path.slice(0,-10)}});
+    return new Response(request.method==='HEAD'?null:'original verified bytes',{headers:{'content-type':path.endsWith('/')?'text/html':'application/octet-stream'}});
+  }};
+  for(const version of [16,17]){
+    const prefix='/__vault_update__/'+version+'/'+digest+'/';
+    const response=await worker.fetch(req(prefix+'index.html'),e);
+    assert.equal(response.status,200);assert.equal(response.headers.get('location'),null);
+    assert.equal(await response.text(),'original verified bytes');
+    assert.deepEqual(calls.at(-1),{path:prefix,method:'GET'});
+    const head=await worker.fetch(req(prefix+'index.html','HEAD'),e);
+    assert.equal(head.status,200);assert.deepEqual(calls.at(-1),{path:prefix,method:'HEAD'});
+    await worker.fetch(req(prefix+'app.js'),e);
+    assert.equal(calls.at(-1).path,prefix+'app.js');
+    const manifest=await worker.fetch(req('/__vault_update__/'+version+'/manifest.json'),e);
+    assert.match(manifest.headers.get('cache-control'),/no-cache/);
+  }
+  const normal=await worker.fetch(req('/index.html'),e);
+  assert.equal(normal.status,307,'keep the normal browser root behavior unchanged');
+  assert.equal((await worker.fetch(req('/__vault_update__/17/'+digest+'/index.html','POST'),e)).status,405);
+});
