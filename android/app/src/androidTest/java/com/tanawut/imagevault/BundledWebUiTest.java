@@ -79,7 +79,7 @@ public final class BundledWebUiTest {
             geometry("#saveOfflineSettings");
             geometry(".settings-header [data-close=offlineSettingsDialog]");
             assertEquals("true",evaluate("document.getElementById('uiUpdateStatus').textContent.includes('ติดมากับ APK') || document.getElementById('uiUpdateStatus').textContent.includes('ไม่มีอินเทอร์เน็ต') || document.getElementById('uiUpdateStatus').textContent.includes('ยังรับ UI ใหม่ไม่ได้') || document.getElementById('uiUpdateStatus').textContent.includes('กำลังตรวจสอบ')"));
-            assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent==='เวอร์ชัน "+BuildConfig.VERSION_NAME+" · ImageVaultUI 20'"));
+            assertEquals("true",evaluate("document.getElementById('appVersionStatus').textContent==='เวอร์ชัน "+BuildConfig.VERSION_NAME+" · ImageVaultUI '+document.querySelector('meta[name=vault-ui-version]').content"));
             assertEquals("true",evaluate("/^[a-f0-9]{12}$/.test(document.querySelector('meta[name=\"vault-ui-revision\"]').content)"));
 
             evaluate("document.getElementById('mobileDown').value='45';document.getElementById('mobileUp').value='22';"
