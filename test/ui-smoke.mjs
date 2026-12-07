@@ -38,6 +38,7 @@ const items = Array.from({ length: 75 }, (_, n) => {
 const emptyAlbum = { id: '20000000-1111-4111-8111-000000000000', name: 'อัลบั้มใหม่' };
 const manualCovers = new Map();
 const deletedCacheFixtures = new Set();
+const bulkDeleted=new Set(),bulkFailRemove=new Set(),bulkMembership=new Map([[albumFixture.id,new Set(items.slice(0,3).map(x=>x.id))],[emptyAlbum.id,new Set()]]);
 const requests = [];
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer(async (request, response) => {
@@ -57,21 +58,38 @@ const server = createServer(async (request, response) => {
         if(!bytes)return json(404,{error:'ยังไม่ได้เลือกภาพปก'});
         response.writeHead(200,{'content-type':'image/webp','cache-control':'private, no-store'});response.end(bytes);return;
       }
+      if(scenario==='upload-progress'&&url.pathname==='/api/images'&&request.method==='POST'){
+        let size=0;for await(const part of request)size+=part.length;
+        await new Promise(resolve=>setTimeout(resolve,1400));
+        return json(200,{id:'80000000-1111-4111-8111-000000000001',name:decodeURIComponent(request.headers['x-image-name']||'upload.png'),mime:request.headers['content-type'],sizeBytes:size,createdAt:Date.now()});
+      }
       let raw = '';
       for await (const part of request) raw += part;
       const body = raw ? JSON.parse(raw) : {};
       if (url.pathname === '/api/login') return json(body.password === password ? 200 : 401, { ok: body.password === password });
       if (url.pathname === '/api/logout') return json(200, { ok: true });
-      if (url.pathname === '/api/capabilities') return ['current','video','albums','cover-cache'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
+      if (url.pathname === '/api/capabilities') return ['current','video','albums','cover-cache','bulk','upload-progress'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
       if (url.pathname === '/api/images') {
         const start=Number(url.searchParams.get('cursor')||0);
-        const list=items.map((item,i)=>(scenario==='video'&&i===0||scenario==='cover-cache'&&i<2)?{...item,name:scenario==='video'?'test-video.webm':'test-video-'+i+'.webm',mime:'video/webm',sizeBytes:webm.length}:item).filter(item=>scenario!=='cover-cache'||!deletedCacheFixtures.has(item.id));
+        const list=items.map((item,i)=>((scenario==='video'||scenario==='bulk')&&i===0||scenario==='cover-cache'&&i<2)?{...item,name:scenario==='video'?'test-video.webm':'test-video-'+i+'.webm',mime:'video/webm',sizeBytes:webm.length}:item).filter(item=>(scenario!=='cover-cache'||!deletedCacheFixtures.has(item.id))&&(scenario!=='bulk'||!bulkDeleted.has(item.id)));
         return json(200,{items:list.slice(start,start+40),cursor:start+40<list.length?String(start+40):null});
       }
       if(scenario==='cover-cache'&&request.method==='DELETE'&&/^\/api\/images\/[a-f0-9-]+$/.test(url.pathname)){
         deletedCacheFixtures.add(url.pathname.split('/').at(-1));return json(200,{ok:true});
       }
-      if (url.pathname === '/api/albums') return json(200, { items: scenario === 'albums' ? [albumFixture, emptyAlbum] : [], cursor: null });
+      if(scenario==='bulk'){
+        const member=/^\/api\/albums\/([^/]+)\/(members|images\/([^/]+))$/.exec(url.pathname);
+        if(member&&bulkMembership.has(member[1])){
+          const ids=bulkMembership.get(member[1]);
+          if(member[2]==='members')return json(200,{ids:[...ids],cursor:null});
+          if(request.method==='PUT'){ids.add(member[3]);return json(200,{ok:true});}
+          if(request.method==='DELETE'){if(member[1]===albumFixture.id&&bulkFailRemove.delete(member[3]))return json(503,{error:'จำลองนำออกจากต้นทางไม่สำเร็จ'});ids.delete(member[3]);return json(200,{ok:true});}
+        }
+        if(request.method==='DELETE'&&/^\/api\/images\/[a-f0-9-]+$/.test(url.pathname)){
+          const id=url.pathname.split('/').at(-1);bulkDeleted.add(id);for(const ids of bulkMembership.values())ids.delete(id);return json(200,{ok:true});
+        }
+      }
+      if (url.pathname === '/api/albums') return json(200, { items: ['albums','bulk'].includes(scenario) ? [albumFixture, emptyAlbum] : [], cursor: null });
       if (scenario === 'albums' && url.pathname === '/api/albums/' + albumFixture.id + '/members') return json(200, { ids: [items[0].id, items[2].id], cursor: null });
       if (scenario === 'albums' && url.pathname === '/api/albums/' + emptyAlbum.id + '/members') return json(200, { ids: [], cursor: null });
       if (scenario === 'albums' && url.pathname === '/api/projects') return json(200, { projects: [] });
@@ -91,7 +109,7 @@ const server = createServer(async (request, response) => {
       }
       if (url.pathname === '/api/upload-tickets') return json(200, { ...(body.reuseOffline?{reuseOffline:true}:{}),tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2,...(body.reuseOffline&&existingName(file.name)?{skipExistingId:existingName(file.name).id}:{}) })) });
       if (/^\/api\/images\/[a-f0-9-]+\/file$/.test(url.pathname)) {
-        if(scenario==='video'&&url.pathname.includes(items[0].id)||scenario==='cover-cache'&&items.slice(0,2).some(item=>url.pathname.includes(item.id))){
+        if((scenario==='video'||scenario==='bulk')&&url.pathname.includes(items[0].id)||scenario==='cover-cache'&&items.slice(0,2).some(item=>url.pathname.includes(item.id))){
           const range=/^bytes=(\d+)-(\d*)$/.exec(request.headers.range||'');
           if(range){const start=Number(range[1]),end=range[2]?Number(range[2]):webm.length-1;if(start>=webm.length||start>end)return json(416,{error:'Invalid range'});const bytes=webm.subarray(start,Math.min(end+1,webm.length));response.writeHead(206,{'content-type':'video/webm','accept-ranges':'bytes','content-range':`bytes ${start}-${start+bytes.length-1}/${webm.length}`,'content-length':bytes.length,'cache-control':'no-store'});response.end(bytes);return;}
           response.writeHead(200,{'content-type':'video/webm','accept-ranges':'bytes','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;
@@ -127,12 +145,23 @@ async function fixture(width = 393, scenario = 'current') {
   await context.addInitScript(({scenario, nextUiVersion}) => {
     const state = window.__nativeFixture = { started: 0, running: false, paused: false, jobs: [], uploadCalls: 0 };
     const bridge = handler => ({ onmessage: null, postMessage(raw) { const request = JSON.parse(raw); setTimeout(() => this.onmessage?.({ data: JSON.stringify(handler(request)) }), 5); } });
+    if(scenario==='bulk'){
+      state.exports=[];let active=null;
+      window.VaultGallery=bridge(q=>{
+        if(q.type==='start'){if(active)return {ok:false,error:'busy'};active={id:q.id,name:q.name,mime:q.mime,size:q.size,bytes:0};return {ok:true};}
+        if(!active||active.id!==q.id)return {ok:false,error:'invalid id'};
+        if(q.type==='chunk'){active.bytes+=atob(q.data).length;return {ok:true};}
+        if(q.type==='finish'){if(active.bytes!==active.size)return {ok:false,error:'size mismatch'};state.exports.push(active);active=null;return {ok:true};}
+        if(q.type==='cancel'){active=null;return {ok:true};}
+        return {ok:false};
+      });
+    }
     window.VaultNetwork = { onmessage:null, postMessage(raw) { const request=JSON.parse(raw); if(request.rates)state.lastRates=request.rates; setTimeout(()=>this.onmessage?.({data:JSON.stringify({ok:true,wifi:!scenario.startsWith('ui-update-'),limiter:true,uploading:false,uploadRate:0})}),request.rates&&state.slowRates?2500:5); } };
     if(scenario.startsWith('ui-update-')){
       state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-19')?'1.0.2':scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:nextUiVersion,pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
-    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets; return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
+    window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets;if(state.acceptUpload){state.uploadJobs=request.tickets.map((t,i)=>({key:'live-'+i,name:t.name,status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}));return {ok:true};}return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
       if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
       if (request.op === 'pause') { state.paused = request.paused; return { ok: true }; }
@@ -419,6 +448,66 @@ try {
       assert.deepEqual(errors,[]);
     }finally{await context.close();deletedCacheFixtures.clear();}
   });
+  await check('bulk-long-press-copy-move-delete-and-native-gallery-export',async()=>{
+    const {context,page,errors}=await fixture(393,'bulk');
+    const source=albumFixture.id,target=emptyAlbum.id,first=items[0].id,second=items[1].id,third=items[2].id;
+    const card=id=>page.locator('#grid [data-view="'+id+'"]');
+    const album=async id=>{await page.locator('#albumPicker summary').click();await page.locator('#albums [data-album="'+id+'"]').click();};
+    const chooseTwo=async()=>{await page.locator('#selectMode').click();await card(first).click();await card(second).click();};
+    const runBulk=async(action,destination,result='สำเร็จ 2 / 2')=>{
+      await page.locator('#'+action).click();
+      if(destination){
+        await page.locator('#bulkAlbumChoice').click();
+        await page.locator('#choiceOptions button').filter({hasText:emptyAlbum.name}).click();
+      }
+      await page.locator('#bulkStart').click();
+      await page.waitForFunction(expected=>document.getElementById('bulkStatus').textContent.includes(expected),result);
+      await page.locator('#bulkClose').click();
+    };
+    try{
+      await album(source);
+      await card(third).waitFor();
+      await card(third).locator('[data-cloud-thumb][src]').waitFor({state:'attached'});
+      await card(third).evaluate(el=>{window.__untouchedBulkCard=el;window.__untouchedBulkImg=el.querySelector('img');});
+      await card(first).click({delay:650});
+      await page.locator('#selectionBar').waitFor();
+      assert.equal(await page.locator('#viewer').evaluate(el=>el.open),false,'Long press must not open media');
+      assert.equal(await card(first).getAttribute('aria-pressed'),'true');
+      await card(second).click();assert.match(await page.locator('#selectedCount').innerText(),/2/);
+      await runBulk('bulkSave',false);
+      const exported=await page.evaluate(()=>window.__nativeFixture.exports);
+      assert.deepEqual(exported.map(x=>x.mime),['video/webm','image/png']);
+      assert.ok(exported.every(x=>x.bytes===x.size&&x.bytes>12));
+      assert.ok(await card(third).evaluate(el=>el===window.__untouchedBulkCard&&el.querySelector('img')===window.__untouchedBulkImg));
+      await chooseTwo();await runBulk('bulkCopy',true);
+      assert.deepEqual([...bulkMembership.get(source)].sort(),[first,second,third].sort());
+      assert.deepEqual([...bulkMembership.get(target)].sort(),[first,second].sort());
+      bulkFailRemove.add(second);
+      await chooseTwo();await runBulk('bulkMove',true,'สำเร็จ 1 / 2');
+      assert.deepEqual([...bulkMembership.get(source)].sort(),[second,third].sort(),'A failed source removal must keep the original membership');
+      assert.ok(bulkMembership.get(target).has(second),'The destination must have the file before source removal');
+      assert.equal(await card(second).getAttribute('aria-pressed'),'true','Keep failed files selected for retry');
+      assert.match(await page.locator('#selectedCount').innerText(),/1/);
+      await runBulk('bulkMove',true,'สำเร็จ 1 / 1');
+      assert.deepEqual([...bulkMembership.get(source)],[third]);
+      assert.ok(await card(third).evaluate(el=>el===window.__untouchedBulkCard&&el.querySelector('img')===window.__untouchedBulkImg));
+      const calls=requests.filter(x=>x.scenario==='bulk'&&x.path.includes('/images/')&&['PUT','DELETE'].includes(x.method));
+      for(const id of [first,second]){
+        const remove=calls.findIndex(x=>x.method==='DELETE'&&x.path==='/api/albums/'+source+'/images/'+id);
+        assert.ok(remove>0&&calls.slice(0,remove).some(x=>x.method==='PUT'&&x.path==='/api/albums/'+target+'/images/'+id));
+      }
+      await album(target);await card(second).waitFor();
+      await chooseTwo();await runBulk('bulkDelete',false);
+      assert.equal(bulkMembership.get(target).size,0);assert.equal(bulkDeleted.size,0,'Default album delete preserves originals');
+      await album('');await card(first).waitFor();
+      await chooseTwo();await page.locator('#bulkDelete').click();await page.locator('#bulkStart').click();await page.locator('#confirmAccept').click();
+      await page.waitForFunction(()=>document.getElementById('bulkStatus').textContent.includes('สำเร็จ 2 / 2'));
+      assert.deepEqual([...bulkDeleted].sort(),[first,second].sort());
+      await page.locator('#bulkClose').click();
+      assert.equal(await page.locator('#selectionBar').isVisible(),false);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();bulkDeleted.clear();bulkFailRemove.clear();bulkMembership.set(source,new Set([first,second,third]));bulkMembership.set(target,new Set());}
+  });
   await check('video-cover-playback-and-fullscreen',async()=>{
     const {context,page,errors}=await fixture(393,'video');
     try{
@@ -440,6 +529,34 @@ try {
       assert.equal(await page.locator('.viewer-top').isVisible(),true);
       await page.locator('#closeViewer').click();
       await page.waitForFunction(()=>!document.getElementById('viewerVideo').hasAttribute('src'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('compact-upload-actual-transfer-progress-and-live-native-queue',async()=>{
+    const {context,page,errors}=await fixture(360,'upload-progress');
+    try{
+      await page.locator('#toggleUpload').click();
+      assert.equal(await page.locator('#uploadHelp').evaluate(el=>el.open),false);
+      assert.equal(await page.locator('#uploadLimitHint').isVisible(),false);
+      assert.equal(await page.locator('#backgroundHint').isVisible(),false);
+      const buffer=Buffer.concat([png,Buffer.alloc(2*1024*1024)]);
+      await page.locator('#files').setInputFiles({name:'live-upload.png',mimeType:'image/png',buffer});
+      await page.locator('#uploadButton').click();
+      await page.waitForFunction(()=>{const p=document.getElementById('uploadProgress');return p.value>0&&p.value<100&&!document.getElementById('uploadLive').classList.contains('hidden');});
+      assert.match(await page.locator('#uploadPercent').innerText(),/^\d+%$/);
+      assert.match(await page.locator('#uploadMetrics').innerText(),/MB/);
+      await page.waitForFunction(()=>document.getElementById('uploadProgress').value===100);
+      await page.waitForFunction(()=>!document.getElementById('uploadPanel').open);
+      await page.evaluate(()=>{window.__nativeFixture.acceptUpload=true;});
+      await page.locator('#toggleUpload').click();
+      await page.locator('#files').setInputFiles({name:'live-native.png',mimeType:'image/png',buffer:png});
+      await page.locator('#backgroundUpload').click();
+      await page.waitForFunction(()=>document.getElementById('uploadQueueDialog').open&&document.querySelector('.queue-percent')?.textContent==='20%');
+      await page.evaluate(()=>{window.__nativeFixture.uploadJobs[0].percent=68;window.__nativeFixture.uploadJobs[0].speed=125;window.__queueRow=document.querySelector('.queue-card');});
+      await page.waitForFunction(()=>document.querySelector('.queue-percent')?.textContent==='68%');
+      assert.equal(await page.locator('.queue-card').evaluate(el=>el===window.__queueRow),true);
+      assert.match(await page.locator('.queue-state').innerText(),/125 KB\/s/);
+      assert.equal(await page.locator('.queue-card progress').evaluate(el=>el.value),68);
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
