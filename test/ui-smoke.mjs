@@ -37,6 +37,7 @@ const items = Array.from({ length: 75 }, (_, n) => {
 });
 const emptyAlbum = { id: '20000000-1111-4111-8111-000000000000', name: 'อัลบั้มใหม่' };
 const manualCovers = new Map();
+const deletedCacheFixtures = new Set();
 const requests = [];
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer(async (request, response) => {
@@ -61,8 +62,15 @@ const server = createServer(async (request, response) => {
       const body = raw ? JSON.parse(raw) : {};
       if (url.pathname === '/api/login') return json(body.password === password ? 200 : 401, { ok: body.password === password });
       if (url.pathname === '/api/logout') return json(200, { ok: true });
-      if (url.pathname === '/api/capabilities') return ['current','video','albums'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
-      if (url.pathname === '/api/images') { const start = Number(url.searchParams.get('cursor') || 0); return json(200, { items: (scenario==='video'?items.map((item,i)=>i===0?{...item,name:'test-video.webm',mime:'video/webm',sizeBytes:webm.length}:item):items).slice(start,start + 40), cursor: start + 40 < items.length ? String(start + 40) : null }); }
+      if (url.pathname === '/api/capabilities') return ['current','video','albums','cover-cache'].includes(scenario) ? json(200, { version: '1.0.0-alpha.14', features: { backgroundDownloads: true, backgroundUploads: true, offlineLibrary: true } }) : json(404, { error: 'Not found' });
+      if (url.pathname === '/api/images') {
+        const start=Number(url.searchParams.get('cursor')||0);
+        const list=items.map((item,i)=>(scenario==='video'&&i===0||scenario==='cover-cache'&&i<2)?{...item,name:scenario==='video'?'test-video.webm':'test-video-'+i+'.webm',mime:'video/webm',sizeBytes:webm.length}:item).filter(item=>scenario!=='cover-cache'||!deletedCacheFixtures.has(item.id));
+        return json(200,{items:list.slice(start,start+40),cursor:start+40<list.length?String(start+40):null});
+      }
+      if(scenario==='cover-cache'&&request.method==='DELETE'&&/^\/api\/images\/[a-f0-9-]+$/.test(url.pathname)){
+        deletedCacheFixtures.add(url.pathname.split('/').at(-1));return json(200,{ok:true});
+      }
       if (url.pathname === '/api/albums') return json(200, { items: scenario === 'albums' ? [albumFixture, emptyAlbum] : [], cursor: null });
       if (scenario === 'albums' && url.pathname === '/api/albums/' + albumFixture.id + '/members') return json(200, { ids: [items[0].id, items[2].id], cursor: null });
       if (scenario === 'albums' && url.pathname === '/api/albums/' + emptyAlbum.id + '/members') return json(200, { ids: [], cursor: null });
@@ -83,7 +91,7 @@ const server = createServer(async (request, response) => {
       }
       if (url.pathname === '/api/upload-tickets') return json(200, { ...(body.reuseOffline?{reuseOffline:true}:{}),tickets: body.files.map((file, n) => ({ id: `10000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, name: file.name, mime: file.mime, size: file.size, ticket: 'fixture-upload-ticket', protocol: 2,...(body.reuseOffline&&existingName(file.name)?{skipExistingId:existingName(file.name).id}:{}) })) });
       if (/^\/api\/images\/[a-f0-9-]+\/file$/.test(url.pathname)) {
-        if(scenario==='video'&&url.pathname.includes(items[0].id)){
+        if(scenario==='video'&&url.pathname.includes(items[0].id)||scenario==='cover-cache'&&items.slice(0,2).some(item=>url.pathname.includes(item.id))){
           const range=/^bytes=(\d+)-(\d*)$/.exec(request.headers.range||'');
           if(range){const start=Number(range[1]),end=range[2]?Number(range[2]):webm.length-1;if(start>=webm.length||start>end)return json(416,{error:'Invalid range'});const bytes=webm.subarray(start,Math.min(end+1,webm.length));response.writeHead(206,{'content-type':'video/webm','accept-ranges':'bytes','content-range':`bytes ${start}-${start+bytes.length-1}/${webm.length}`,'content-length':bytes.length,'cache-control':'no-store'});response.end(bytes);return;}
           response.writeHead(200,{'content-type':'video/webm','accept-ranges':'bytes','content-length':webm.length,'cache-control':'no-store'});response.end(webm);return;
@@ -368,6 +376,48 @@ try {
       assert.equal(columns[3],columns[0]);
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
+  });
+  await check('incremental-gallery-preserves-unmodified-cover-and-catalog',async()=>{
+    const {context,page,errors}=await fixture(393,'cover-cache');
+    const first=items[0].id,second=items[1].id;
+    const card=id=>page.locator('#grid [data-view="'+id+'"]');
+    const counts=()=>({
+      catalog:requests.filter(r=>r.scenario==='cover-cache'&&r.path==='/api/images').length,
+      cover:requests.filter(r=>r.scenario==='cover-cache'&&r.path==='/api/images/'+second+'/cover'&&r.method==='GET').length,
+      media:requests.filter(r=>r.scenario==='cover-cache'&&r.path==='/api/images/'+second+'/file'&&r.method==='GET').length
+    });
+    try{
+      await page.locator('[data-gallery-type="video"]').click();
+      await card(second).locator('.video-cover').waitFor();
+      await card(second).evaluate(el=>{window.__keptCard=el;window.__keptPoster=el.querySelector('.video-cover');});
+      const baseline=counts();
+      await card(first).click();
+      await page.waitForFunction(()=>document.getElementById('viewerVideo').readyState>=2);
+      await page.locator('#viewerMenu summary').click();
+      await page.locator('#viewerCover').click();
+      await page.locator('#coverDialog[open]').waitFor();
+      await page.locator('#coverSeek').evaluate(input=>{input.value='600';input.dispatchEvent(new Event('input',{bubbles:true}));});
+      await page.waitForFunction(()=>!document.getElementById('coverSave').disabled&&document.getElementById('viewerVideo').currentTime>1);
+      await page.locator('#coverSave').click();
+      await page.waitForFunction(()=>!document.getElementById('coverDialog').open);
+      await page.locator('#closeViewer').click();
+      await page.locator('#offlineSettings').click();
+      await page.waitForFunction(()=>!document.getElementById('saveOfflineSettings').disabled);
+      await page.locator('#prefParallel').evaluate(el=>{el.checked=!el.checked;});
+      await page.locator('#saveOfflineSettings').click();
+      await page.waitForFunction(()=>!document.getElementById('offlineSettingsDialog').open);
+      await page.locator('#openSort').click();
+      await page.locator('#sortOptions button').filter({hasText:'ชื่อ A → Z / ก → ฮ'}).click();
+      await card(first).click();
+      await page.locator('#viewerMenu summary').click();
+      await page.locator('#viewerDelete').click();
+      await page.locator('#actionSubmit').click();
+      await card(first).waitFor({state:'detached'});
+      assert.equal(await card(second).evaluate(el=>el===window.__keptCard&&el.querySelector('.video-cover')===window.__keptPoster),true);
+      assert.deepEqual(counts(),baseline,'Unchanged clip must not re-fetch its poster/video or reload catalog');
+      assert.equal(await page.locator('#count').innerText(),'74');
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();deletedCacheFixtures.clear();}
   });
   await check('video-cover-playback-and-fullscreen',async()=>{
     const {context,page,errors}=await fixture(393,'video');
