@@ -160,8 +160,8 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
             cp android/app/build/outputs/apk/release/app-release.apk out/ImageVault.apk
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk out/ImageVault-alpha$VERSION_CODE-debug.apk
-            cp android/app/build/outputs/apk/preview/app-preview.apk out/ImageVault-alpha$VERSION_CODE.apk
+            cp android/app/build/outputs/apk/debug/app-debug.apk out/ImageVault-debug.apk
+            cp android/app/build/outputs/apk/preview/app-preview.apk out/ImageVault-preview.apk
           fi
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then cp android/app/build/outputs/apk/release/app-release.apk out/ImageVault.apk; fi
           (cd out && sha256sum *.apk > SHA256SUMS.txt)
@@ -172,17 +172,20 @@ jobs:
           import os, subprocess, zipfile
           tools=Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
           report=[]
-          version=int(next(line.split('=',1)[1] for line in Path('android/version.properties').read_text().splitlines() if line.startswith('VERSION_CODE=')))
+          props=dict(line.split('=',1) for line in Path('android/version.properties').read_text().splitlines() if '=' in line)
+          version=int(props['VERSION_CODE'])
+          version_name=props['VERSION_NAME']
           for apk in sorted(Path('out').glob('*.apk')):
               signature=subprocess.check_output([str(tools/'apksigner'),'verify','--verbose','--print-certs',str(apk)],text=True)
               metadata=subprocess.check_output([str(tools/'aapt'),'dump','badging',str(apk)],text=True)
-              package=f'com.tanawut.imagevault.alpha{version}' if apk.name==f'ImageVault-alpha{version}.apk' else 'com.tanawut.imagevault.debug' if apk.name.endswith('-debug.apk') else 'com.tanawut.imagevault'
+              package=f'com.tanawut.imagevault.alpha{version}' if apk.name=='ImageVault-preview.apk' else 'com.tanawut.imagevault.debug' if apk.name.endswith('-debug.apk') else 'com.tanawut.imagevault'
               assert "package: name='"+package+"'" in metadata, metadata
               with zipfile.ZipFile(apk) as z:
                   for name in ['index.html','app.js','style.css','offline.js','transfer.js','gallery-cache.js','bundle.json']:
                       assert 'assets/vault-shell/'+name in z.namelist(),name
                   assert f'/__vault_app__/{version}/app.js'.encode() in z.read('assets/vault-shell/index.html')
                   assert f"versionCode='{version}'" in metadata
+                  if apk.name=='ImageVault.apk': assert f"versionName='{version_name}'" in metadata, metadata
               report.append(apk.name+'\n'+signature+'\n'+'\n'.join(line for line in metadata.splitlines() if line.startswith(('package:','application-label:','sdkVersion:','targetSdkVersion:'))))
           Path('out/APK-VERIFICATION.txt').write_text('\n\n'.join(report))
           print('Verified APK signatures, package identities, and bundled UI assets')

@@ -21,7 +21,7 @@ export function publishAndroidWeb({root=projectRoot,output=join(root,'public/__v
     const manifest=publish(current);
     // Alpha 17 changes only the public UI delivery. Keep the UI compatible
     // with Alpha 16 and publish its original version-scoped namespace too.
-    if(current.versionCode===17)publish(packAndroidWeb({root,output:temp,nativeVersionCode:16,nativeVersionName:'1.0.0-alpha.16'}));
+    for(const code of [16,17])if(code<current.versionCode)publish(packAndroidWeb({root,output:temp,nativeVersionCode:code,nativeVersionName:'1.0.0-alpha.'+code}));
     return manifest;
   }finally{rmSync(temp,{recursive:true,force:true});}
 }

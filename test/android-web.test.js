@@ -19,6 +19,8 @@ test('APK ships all UI dependencies under its versioned same-origin namespace',t
     const output=sandbox(t),result=packAndroidWeb({root,output});
     assert.match(result.prefix,/^\/__vault_app__\/\d+\/$/);
     const html=readFileSync(join(result.directory,'index.html'),'utf8');
+    assert.match(result.versionName,/^\d+\.\d+\.\d+$/);assert.match(result.uiVersion,/^[1-9]\d*$/);
+    assert.ok(html.includes('name="vault-apk-version" content="'+result.versionName+'"'));
     for(const match of html.matchAll(/\b(?:src|href)=["'](\/[^"']*)["']/g))assert.ok(match[1].startsWith(result.prefix),match[1]);
     for(const name of ['app.js','gallery-cache.js','transfer.js','offline.js','style.css']){
         assert.ok(html.includes(result.prefix+name),name);
@@ -75,7 +77,7 @@ test('public Android update bundle uses exact APK assets and content-addressed f
     for(const name of ASSETS.filter(n=>!['style.css','index.html'].includes(n)))assert.equal(two.assets[name].sha256,one.assets[name].sha256);
     const html=readFileSync(join(output,String(two.versionCode),two.assets['index.html'].sha256,'index.html'),'utf8');
     assert.ok(html.includes('name="vault-ui-revision" content="'+two.uiRevision+'"'));
-    if(two.versionCode===17){const legacy=JSON.parse(readFileSync(join(output,'16','manifest.json'),'utf8'));assert.equal(legacy.versionCode,16);assert.equal(legacy.prefix,'/__vault_app__/16/');assert.equal(legacy.uiVersion,two.uiVersion);assert.equal(legacy.uiRevision,two.uiRevision);const oldHtml=readFileSync(join(output,'16',legacy.assets['index.html'].sha256,'index.html'),'utf8');assert.ok(oldHtml.includes('/__vault_app__/16/app.js'));assert.ok(!oldHtml.includes('/__vault_app__/17/app.js'));}
+    for(const code of [16,17].filter(v=>v<two.versionCode)){const legacy=JSON.parse(readFileSync(join(output,String(code),'manifest.json'),'utf8'));assert.equal(legacy.versionCode,code);assert.equal(legacy.prefix,'/__vault_app__/'+code+'/');assert.equal(legacy.uiVersion,two.uiVersion);assert.equal(legacy.uiRevision,two.uiRevision);const oldHtml=readFileSync(join(output,String(code),legacy.assets['index.html'].sha256,'index.html'),'utf8');assert.ok(oldHtml.includes('/__vault_app__/'+code+'/app.js'));assert.ok(!oldHtml.includes('/__vault_app__/'+two.versionCode+'/app.js'));}
 });
 
 

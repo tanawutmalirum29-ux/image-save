@@ -32,7 +32,7 @@ export function packAndroidWeb({root=projectRoot,output=join(root,'android/app/b
     // Read everything before replacing a previous output; a missing dependency fails the build.
     const files=new Map(ASSETS.map(name=>[name,readFileSync(join(root,'public',name))]));
     const identity=uiIdentity(files);
-    const html=stampUiHtml(files.get('index.html').toString('utf8'),identity.uiRevision).replace(/\b(src|href)=(['"])(\/[^'"\s]*)\2/g,(match,attr,quote,path)=>{
+    const html=stampUiHtml(files.get('index.html').toString('utf8'),identity.uiRevision).replace('<meta name="vault-apk-version" content="">','<meta name="vault-apk-version" content="'+versionName+'">').replace(/\b(src|href)=(['"])(\/[^'"\s]*)\2/g,(match,attr,quote,path)=>{
         const name=path.slice(1);
         if(!ASSETS.includes(name))throw Error('Unbundled static dependency: '+path);
         return attr+'='+quote+prefix+name+quote;

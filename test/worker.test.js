@@ -521,3 +521,24 @@ test('installed APK update URL serves canonical HTML bytes without redirecting t
   assert.equal(normal.status,307,'keep the normal browser root behavior unchanged');
   assert.equal((await worker.fetch(req('/__vault_update__/17/'+digest+'/index.html','POST'),e)).status,405);
 });
+
+test('offline tickets and proof ranges accept media larger than the former 1 GiB cap',async()=>{
+  const e=env(),bytes=Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e),cookie=login.headers.get('set-cookie').split(';')[0];
+  const saved=await worker.fetch(req('/api/images','POST',bytes,{cookie,'content-type':'video/mp4','x-image-name':'large.mp4'}),e);
+  assert.equal(saved.status,201);const {id}=await saved.json();
+  // Emulate large R2 metadata and a short final range, without allocating GBs.
+  const key=[...e.IMAGE_BUCKET.values.keys()].find(k=>k.endsWith(id+'.mp4'));
+  const size=2**31+bytes.length,offset=2**31,head=e.IMAGE_BUCKET.head.bind(e.IMAGE_BUCKET),get=e.IMAGE_BUCKET.get.bind(e.IMAGE_BUCKET);
+  assert.ok(key);
+  e.IMAGE_BUCKET.head=async k=>{const o=await head(k);return k===key&&o?{...o,size}:o;};
+  e.IMAGE_BUCKET.get=async(k,opts)=>{if(k!==key)return get(k,opts);assert.equal(opts?.range?.offset,offset);assert.equal(opts.range.length,bytes.length);const o=await get(k);return {...o,size};};
+  const issue=await worker.fetch(req('/api/download-tickets','POST',JSON.stringify({ids:[id]}),{cookie}),e);
+  assert.equal(issue.status,200);const {tickets:[cap]}=await issue.json();assert.equal(cap.size,size);
+  const result=await worker.fetch(req('/api/background-download','GET',null,{'x-vault-download-ticket':cap.ticket,range:'bytes='+offset+'-'+(size-1)}),e);
+  assert.equal(result.status,206);assert.equal(result.headers.get('content-range'),'bytes '+offset+'-'+(size-1)+'/'+size);
+  assert.deepEqual([...new Uint8Array(await result.arrayBuffer())],[...bytes]);
+  const query=new URLSearchParams({offset:String(offset),size:String(size),mime:'video/mp4',revision:'"fake-etag"'});
+  const proof=await worker.fetch(req('/api/images/'+id+'/offline-proof?'+query,'GET',null,{cookie}),e);
+  assert.equal(proof.status,200);const data=await proof.json();assert.equal(data.item.sizeBytes,size);assert.equal(data.offset,offset);assert.equal(data.length,bytes.length);
+});

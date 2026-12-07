@@ -40,7 +40,7 @@ function storageInfo(env,usedBytes){
   return {usedBytes,limitBytes,freeBytes:FREE_STORAGE,reserveBytes:Math.max(0,FREE_STORAGE-limitBytes),remainingBytes,multipartMaxBytes:MAX_MULTIPART_BYTES,maxUploadBytes:maxMultipartForBudget(remainingBytes)};
 }
 const MULTIPART_TTL = 6 * 60 * 60;
-const OFFLINE_TTL = 8 * 60 * 60, OFFLINE_PART = 256 * 1024, OFFLINE_MAX = 1024 * 1024 * 1024;
+const OFFLINE_TTL = 8 * 60 * 60, OFFLINE_PART = 256 * 1024;
 const OFFLINE_PROOF_CHUNK = 8 * 1024 * 1024;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const USER_RE = /^[a-f0-9]{32}$/;
@@ -146,7 +146,7 @@ async function downloadTicket(request,env){
   try{
     if(!await crypto.subtle.verify('HMAC',await hmacKey(await sessionSecret(env)),unb64url(sig),utf8.encode(body)))return null;
     const p=JSON.parse(new TextDecoder().decode(unb64url(body))),now=Math.floor(Date.now()/1000);
-    if(p.sub!=='vault-offline-v1'||!ID_RE.test(p.id||'')||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+OFFLINE_TTL||!Number.isSafeInteger(p.size)||p.size<1||p.size>OFFLINE_MAX||typeof p.etag!=='string'||!p.etag||p.etag.length>256||typeof p.key!=='string'||!p.key.startsWith('users/'+p.owner+'/images/')||!p.key.split('/').pop().match(new RegExp('(?:^|_)'+p.id+'\\.(?:png|jpg|webp|mp4|webm|mov)$','i')))return null;
+    if(p.sub!=='vault-offline-v1'||!ID_RE.test(p.id||'')||p.owner!==await viewerOwner(env)||!Number.isSafeInteger(p.exp)||p.exp<=now||p.exp>now+OFFLINE_TTL||!Number.isSafeInteger(p.size)||p.size<1||typeof p.etag!=='string'||!p.etag||p.etag.length>256||typeof p.key!=='string'||!p.key.startsWith('users/'+p.owner+'/images/')||!p.key.split('/').pop().match(new RegExp('(?:^|_)'+p.id+'\\.(?:png|jpg|webp|mp4|webm|mov)$','i')))return null;
     return p;
   }catch{return null;}
 }
@@ -240,7 +240,7 @@ const duplicateResult=(item,extra={})=>json({duplicate:true,id:item.id,name:item
 // must come from the same object revision, including the final short range.
 async function offlineProof(bucket,owner,id,url){
   const raw=url.searchParams.get('offset'),size=Number(url.searchParams.get('size')),mime=url.searchParams.get('mime');
-  if(raw===null||!/^\d+$/.test(raw)||!Number.isSafeInteger(size)||size<1||size>OFFLINE_MAX||!MEDIA_TYPES.has(mime))return json({error:'ข้อมูลตรวจสอบไฟล์ไม่ถูกต้องหรือเกิน 1 GiB'},400);
+  if(raw===null||!/^\d+$/.test(raw)||!Number.isSafeInteger(size)||size<1||!MEDIA_TYPES.has(mime))return json({error:'ข้อมูลตรวจสอบไฟล์ไม่ถูกต้อง'},400);
   const offset=Number(raw),expected=url.searchParams.get('revision');
   if(!Number.isSafeInteger(offset)||offset<0||offset>=size||offset%OFFLINE_PROOF_CHUNK||(!expected&&offset!==0)||(expected&&expected.length>256))return json({error:'ช่วงตรวจสอบไฟล์ไม่ถูกต้อง'},400);
   const key=await getObjectKey(bucket,owner,id),head=key&&await bucket.head(key);
@@ -900,7 +900,7 @@ async function handleViewer(request, env, url) {
     const tickets=[],secret=await sessionSecret(env),exp=Math.floor(Date.now()/1000)+OFFLINE_TTL;
     for(const id of new Set(ids)){
       const key=await getObjectKey(env.IMAGE_BUCKET,owner,id),object=key&&await env.IMAGE_BUCKET.head(key);
-      if(!object||!Number.isSafeInteger(object.size)||object.size<1||object.size>OFFLINE_MAX||!object.httpEtag)continue;
+      if(!object||!Number.isSafeInteger(object.size)||object.size<1||!object.httpEtag)continue;
       const p={sub:'vault-offline-v1',owner,id,key,size:object.size,etag:object.httpEtag,exp};
       tickets.push({id,size:p.size,etag:p.etag,exp,ticket:await signSession(secret,p)});
     }

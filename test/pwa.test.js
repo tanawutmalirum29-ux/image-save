@@ -41,14 +41,16 @@ test('service worker selects its own versioned shell cache',async()=>{
   assert.equal(await promise,'shell-response');assert.deepEqual(matched,['/app.js']);assert.equal(opened.length,1);assert.match(opened[0],/^vault-shell-/);
   let handled=false;listeners.fetch({request:{url:'https://vault.test/unknown',method:'GET',mode:'navigate'},respondWith:()=>{handled=true;}});assert.equal(handled,false);
 });
-test('web uses server quota and preserves legacy offline safety',()=>{
+test('web preserves server quota but removes artificial local limits',()=>{
   const app=read('app.js'),html=read('index.html');
   assert.match(app,/storageProgress'\)\.max=q\.limitBytes/);
   assert.match(app,/q\.maxUploadBytes/);
   assert.match(app,/ImageVaultAndroid\/3/);
   assert.doesNotMatch(app,/file\.size>MAX_UPLOAD|ไฟล์เกิน 9\.989 GB/);
   assert.match(app,/file\.size>LEGACY_MAX\?await uploadLargeWeb/);
-  assert.match(app,/item\.sizeBytes>local\.MAX_FILE/);
+  assert.doesNotMatch(app,/local\.MAX_FILE|prefs\.limit|usage\.limit/);
+  assert.doesNotMatch(read('offline.js'),/MAX_FILE|COVER_LIMIT|normalizeSettings\(pref\.result\)\.limit/);
+  assert.doesNotMatch(html,/id="prefLimit"|ไฟล์ละไม่เกิน 1 GiB/);
   assert.match(html,/id="uploadLimitHint"/);
 });
 
@@ -79,7 +81,7 @@ test('gallery sorts and filters the entire collection before slicing visible car
 
 test('offline preferences, encrypted covers and full-file status are wired to the UI',()=>{
   const app=read('app.js'),html=read('index.html'),offline=read('offline.js');
-  for(const id of ['prefCover','prefAuto','prefBackground','prefKeepUpload','prefLimit','offlineSettingsDialog','openSort','sortOptions','onlyReady','uploadQueueMenu'])assert.ok(html.includes('id="'+id+'"'),id);
+  for(const id of ['prefCover','prefAuto','prefBackground','prefKeepUpload','localFree','offlineSettingsDialog','openSort','sortOptions','onlyReady','uploadQueueMenu'])assert.ok(html.includes('id="'+id+'"'),id);
   assert.match(app,/local\.saveCover\(item,key,data\)/);
   assert.match(app,/local\.cover\(id,key\)/);
   assert.match(app,/localIds\.has\(id\)/);

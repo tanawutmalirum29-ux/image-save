@@ -11,6 +11,9 @@ import javax.crypto.spec.SecretKeySpec;
 public final class DownloadSpoolCheck {
     public static void main(String[] args)throws Exception{
         int p=DownloadSpool.PART;
+        long large=12_000_000_000L;DownloadSpool.validate(0,large);
+        if(DownloadSpool.checkpoint(DownloadSpool.packedLength(0,large),0,large)!=large)throw new AssertionError("large checkpoint");
+        if(DownloadSpool.position(0,((large/p)-1)*p)<=Integer.MAX_VALUE)throw new AssertionError("large file offset");
         if(DownloadSpool.checkpoint(0,0,p+17)!=0||DownloadSpool.checkpoint(p+28,0,p+17)!=p||DownloadSpool.checkpoint(p+33,0,p+17)!=p||DownloadSpool.checkpoint(p+73,0,p+17)!=p+17)throw new AssertionError("checkpoint");
         if(DownloadSpool.checkpoint(0,p,p+17)!=p||DownloadSpool.checkpoint(45,p,p+17)!=p+17)throw new AssertionError("resume prefix");
         File f=Files.createTempFile("vault-download-check",".enc").toFile();

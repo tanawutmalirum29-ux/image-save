@@ -6,7 +6,7 @@ import {ASSETS} from './pack-android-web.mjs';
 const origin=process.argv[2];
 if(!origin)throw Error('Usage: node scripts/verify-ui-http.mjs <origin>');
 const current=Number(readFileSync(new URL('../android/version.properties',import.meta.url),'utf8').match(/^VERSION_CODE=(\d+)$/m)?.[1]);
-const versions=[...new Set([16,current])];
+const versions=[...new Set([16,17,current].filter(v=>v<=current))];
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 async function get(path){
   const response=await fetch(new URL(path,origin),{redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});
@@ -20,7 +20,7 @@ for(const version of versions){
   const manifest=await response.json();
   assert.equal(manifest.versionCode,version);
   assert.equal(manifest.prefix,'/__vault_app__/'+version+'/');
-  assert.match(manifest.uiVersion,/^1\.0\.0-ui\.\d+$/);
+  assert.match(manifest.uiVersion,/^[1-9]\d*$/);
   assert.deepEqual(Object.keys(manifest.assets).sort(),[...ASSETS].sort());
   for(const name of ASSETS){
     const asset=manifest.assets[name],path=prefix+asset.sha256+'/'+name;
