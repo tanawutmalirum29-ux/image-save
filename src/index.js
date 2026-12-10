@@ -962,18 +962,29 @@ async function handleViewer(request, env, url) {
   if(cover&&ID_RE.test(cover[1])){
     const id=cover[1],key=await getObjectKey(env.IMAGE_BUCKET,owner,id);
     const source=key&&await env.IMAGE_BUCKET.head(key);
-    if(!source||!String(source.customMetadata?.mime||source.httpMetadata?.contentType).startsWith('video/'))return json({error:'ไม่พบวิดีโอ'},404);
+    const mime=source?.customMetadata?.mime||source?.httpMetadata?.contentType;
+    if(!source||!MEDIA_TYPES.has(mime))return json({error:'ไม่พบไฟล์'},404);
     const path=videoCoverKey(owner,id);
     if(request.method==='GET'){
       const image=await env.IMAGE_BUCKET.get(path);
       if(!image)return json({error:'ยังไม่ได้เลือกภาพปก'},404);
-      return new Response(image.body,{headers:{'content-type':'image/webp','cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','referrer-policy':'no-referrer'}});
+      return new Response(image.body,{headers:{'content-type':'image/webp','cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','referrer-policy':'no-referrer',...(IMAGE_TYPES.has(mime)&&image.customMetadata?.crop?{'x-cover-crop':image.customMetadata.crop}:{})}});
     }
     if(request.method==='PUT'){
       if(Number(request.headers.get('content-length')||0)>256*1024)return json({error:'ภาพปกใหญ่เกินไป'},413);
       const bytes=new Uint8Array(await request.arrayBuffer());
       if(bytes.length<20||bytes.length>256*1024||String.fromCharCode(...bytes.slice(0,4))!=='RIFF'||String.fromCharCode(...bytes.slice(8,12))!=='WEBP')return json({error:'ภาพปกต้องเป็น WebP ขนาดไม่เกิน 256 KB'},400);
-      await env.IMAGE_BUCKET.put(path,bytes,{httpMetadata:{contentType:'image/webp',cacheControl:'private, no-store'}});
+      let crop='';
+      const raw=request.headers.get('x-cover-crop');
+      if(raw!==null){
+        try{
+          if(!IMAGE_TYPES.has(mime)||raw.length>256)throw Error();
+          const p=JSON.parse(raw);
+          if(!Number.isFinite(p?.zoom)||p.zoom<=0||p.zoom>4||!Number.isFinite(p.x)||Math.abs(p.x)>1||!Number.isFinite(p.y)||Math.abs(p.y)>1)throw Error();
+          crop=JSON.stringify({zoom:p.zoom,x:p.x,y:p.y});
+        }catch{return json({error:'ตำแหน่งจัดภาพปกไม่ถูกต้อง'},400);}
+      }
+      await env.IMAGE_BUCKET.put(path,bytes,{httpMetadata:{contentType:'image/webp',cacheControl:'private, no-store'},...(crop?{customMetadata:{crop}}:{})});
       return json({ok:true});
     }
     return json({error:'Method not allowed'},405);

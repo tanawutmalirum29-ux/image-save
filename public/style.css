@@ -559,6 +559,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .cover-scrub { display: flex; align-items: center; gap: 12px; margin: 15px 0; }
 .cover-scrub input { min-width: 0; flex: 1; accent-color: var(--accent); }
 .cover-scrub span { min-width: 42px; font-variant-numeric: tabular-nums; }
+.cover-sheet.photo-crop #coverPreview { width: min(100%, 61.33dvh, 480px); height: auto; max-height: none; aspect-ratio: 4 / 3; margin-inline: auto; outline: 1px solid var(--line); touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.cover-sheet.photo-crop #coverPreview:active { cursor: grabbing; }
+.crop-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.crop-tools button { flex: 1; min-height: 44px; }
 @media (max-width: 590px) {
   .photo.video .photo-preview { aspect-ratio: 9 / 12; }
   .video-label { top: 4px; right: 4px; padding: 2px 5px; font-size: .64rem; }

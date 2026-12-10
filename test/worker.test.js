@@ -172,6 +172,31 @@ test('video cover is private, validates WebP, persists and is removed with video
   assert.equal((await call(url)).status,404);
 });
 
+test('photo cover stores crop separately, protects original and validates crop',async()=>{
+  const e=env();
+  const login=await worker.fetch(req('/api/login','POST',JSON.stringify({password:'gallery-password'})),e);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+  const call=(path,method='GET',body=null,headers={})=>worker.fetch(req(path,method,body,{cookie,...headers}),e);
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1]);
+  const upload=await call('/api/images','POST',png,{'content-type':'image/png','x-image-name':'portrait.png'});
+  assert.equal(upload.status,201);
+  const {id}=await upload.json(),url='/api/images/'+id+'/cover';
+  const webp=Uint8Array.from([82,73,70,70,16,0,0,0,87,69,66,80,86,80,56,32,0,0,0,0]);
+  const crop=JSON.stringify({zoom:1.5,x:0.3,y:-0.8}),headers={'content-type':'image/webp','x-cover-crop':crop};
+  assert.equal((await worker.fetch(req(url,'PUT',webp,headers),e)).status,401);
+  assert.equal((await call(url)).status,404);
+  assert.equal((await call(url,'PUT',webp,{...headers,'x-cover-crop':'{"zoom":10,"x":0,"y":0}'})).status,400);
+  assert.equal((await call(url,'PUT',webp,headers)).status,200);
+  const poster=await call(url);
+  assert.equal(poster.status,200);assert.equal(poster.headers.get('x-cover-crop'),crop);
+  assert.equal(poster.headers.get('cache-control'),'private, no-store');
+  assert.deepEqual(new Uint8Array(await poster.arrayBuffer()),webp);
+  const original=await call('/api/images/'+id+'/file');
+  assert.equal(original.status,200);assert.deepEqual(new Uint8Array(await original.arrayBuffer()),png);
+  assert.equal((await call('/api/images/'+id,'DELETE')).status,200);
+  assert.equal((await call(url)).status,404);
+});
+
 test('service video, quota status, repeat at capacity and rejection of new writes',async()=>{
   const e=env(), user='a'.repeat(32), id='12345678-1234-1234-1234-123456789abc';
   const base='/internal/v1/users/'+user+'/images';
