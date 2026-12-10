@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'24';
+  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'25';
   const UI_REVISION=document.querySelector('meta[name="vault-ui-revision"]')?.content||'dev';
   const nativeCode=Number(/^\/__vault_app__\/(\d+)\/index\.html$/.exec(location.pathname)?.[1]||0),bundledShell=nativeCode>0;
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
@@ -449,7 +449,27 @@
     const job=(async()=>{
       let url='',bitmap;
       try{
-        const item=state.items.find(x=>x.id===id)||catalog?.map.get(id),disk=await savedCover(id,key);if(disk){if(epoch!==state.epoch)throw Error('Locked');covers.put(key,disk);return disk;}let blob;if(localIds.has(id))blob=await local.blob(id,item.mime);else{if(localView())throw Error('ไม่มีภาพปกในเครื่อง');const response=await fetch(imgURL(id)+'/file',{cache:'no-store',credentials:'same-origin',signal:controller.signal});if(!response.ok)throw Error('โหลดภาพไม่สำเร็จ');blob=await response.blob();}if(epoch!==state.epoch||!state.signedIn)throw Error('Locked');
+        const item=state.items.find(x=>x.id===id)||catalog?.map.get(id);
+        const valid=()=>epoch===state.epoch&&state.signedIn&&!controller.signal.aborted;
+        // Check the private manual cover before an older generated disk thumbnail.
+        if(!localView()&&navigator.onLine){
+          try{
+            const response=await fetch(imgURL(id)+'/cover',{cache:'no-store',credentials:'same-origin',signal:controller.signal});
+            if(response.ok){
+              const custom=await response.blob();
+              if(custom.type==='image/webp'&&custom.size<=256*1024){
+                const data=await coverDataURL(custom);
+                if(!valid())throw Error('Locked');
+                const newer=covers.get(key);if(newer)return newer;
+                covers.put(key,data);rememberCover(item,key,data);return data;
+              }
+            }
+          }catch{}
+        }
+        if(!valid())throw Error('Locked');
+        const disk=await savedCover(id,key);if(!valid())throw Error('Locked');
+        const newer=covers.get(key);if(newer)return newer;
+        if(disk){covers.put(key,disk);return disk;}let blob;if(localIds.has(id))blob=await local.blob(id,item.mime);else{if(localView())throw Error('ไม่มีภาพปกในเครื่อง');const response=await fetch(imgURL(id)+'/file',{cache:'no-store',credentials:'same-origin',signal:controller.signal});if(!response.ok)throw Error('โหลดภาพไม่สำเร็จ');blob=await response.blob();}if(epoch!==state.epoch||!state.signedIn)throw Error('Locked');
         if(typeof createImageBitmap==='function')try{bitmap=await createImageBitmap(blob);}catch{}
         if(!bitmap){url=URL.createObjectURL(blob);bitmap=new Image();bitmap.src=url;await bitmap.decode();}
         const width=bitmap.width,height=bitmap.height,scale=Math.min(1,384/Math.max(width,height));
@@ -457,6 +477,7 @@
         c.getContext('2d').drawImage(bitmap,0,0,c.width,c.height);
         const data=c.toDataURL('image/webp',0.78);
         if(epoch!==state.epoch||!state.signedIn)throw Error('Locked');
+        const newerCover=covers.get(key);if(newerCover)return newerCover;
         covers.put(key,data);rememberCover(item,key,data);return data;
       }finally{if(url)URL.revokeObjectURL(url);bitmap?.close?.();thumbAbort.delete(controller);}
     })();
@@ -821,13 +842,64 @@
     const items=shown(),i=items.findIndex(x=>x.id===id),x=items[i];if(!x)return;
     if(localView()&&!localIds.has(id)){toast('มีเฉพาะภาพปก · เชื่อมต่ออินเทอร์เน็ตเพื่อเปิดไฟล์เต็ม');return;}state.view=id;clearVideo();revokeView();$('viewerImage').removeAttribute('src');hidden('viewerImage',video(x));let url=imgURL(id)+'/file';if(localIds.has(id)){const g=state.epoch;try{const b=await local.blob(id,x.mime);if(g!==state.epoch||state.view!==id)return;url=URL.createObjectURL(b);state.viewURL=url;}catch(e){if(g===state.epoch)toast(e.message);return;}}if(video(x)){$('viewerVideo').src=url;hidden('viewerVideo',false);hidden('videoControls',false);updateVideoControls();revealVideoControls();}else{$('viewerImage').src=url;$('viewerImage').alt=x.name;}$('viewerName').textContent=x.name;$('viewerMeta').textContent=fmtBytes(x.sizeBytes)+' · '+fmtDate(x.createdAt);
     $('viewerDetails').textContent=[[x.provider,x.model].filter(Boolean).join(' · '),x.prompt].filter(Boolean).join('\n');
-    $('viewerDownload').href=localIds.has(id)?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;if(nativeAndroid()){$('viewerDownloadLabel').textContent='บันทึกลงเครื่อง';$('viewerDownload').title='บันทึกลงแกลเลอรีมือถือ (ไม่เข้ารหัส)';}hidden('viewerCover',!video(x)||localView()||!navigator.onLine);hidden('viewerRename',localView()||!navigator.onLine);hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||localIds.has(id)||!local.ready()||!navigator.onLine);$('saveLocalLabel').textContent=nativePending.has(id)?'ตรวจคิว / ทำต่อ':'โหลดออฟไลน์';$('saveLocal').disabled=manualBusy;hidden('removeLocal',!localIds.has(id));$('viewerMeta').textContent+=' · '+statusLabel(x);$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
+    $('viewerDownload').href=localIds.has(id)?url:imgURL(id)+'/file?download=1';$('viewerDownload').download=x.name;if(nativeAndroid()){$('viewerDownloadLabel').textContent='บันทึกลงเครื่อง';$('viewerDownload').title='บันทึกลงแกลเลอรีมือถือ (ไม่เข้ารหัส)';}$('viewerCover').textContent=video(x)?'ตั้งค่าปกคลิป':'ตั้งค่าปกภาพ';hidden('viewerCover',localView()||!navigator.onLine);hidden('viewerRename',localView()||!navigator.onLine);hidden('viewerAdd',localView()||!navigator.onLine);hidden('viewerDelete',localView()||!navigator.onLine);hidden('saveLocal',localView()||localIds.has(id)||!local.ready()||!navigator.onLine);$('saveLocalLabel').textContent=nativePending.has(id)?'ตรวจคิว / ทำต่อ':'โหลดออฟไลน์';$('saveLocal').disabled=manualBusy;hidden('removeLocal',!localIds.has(id));$('viewerMeta').textContent+=' · '+statusLabel(x);$('prevImage').disabled=i<=0;$('nextImage').disabled=i>=items.length-1;hidden('viewerRemove',!state.album||localView()||!navigator.onLine);openDialog('viewer');
   }
-  let coverReturnTime=0,coverWasPlaying=false,coverSaving=false;
-  const coverCanvas=$('coverPreview'),coverSeek=$('coverSeek');
+  let coverReturnTime=0,coverWasPlaying=false,coverSaving=false,coverMode='',coverSession=0,crop=null,coverAbort=null;
+  const coverCanvas=$('coverPreview'),coverSeek=$('coverSeek'),cropZoom=$('cropZoom'),coverPointers=new Map();
+  const coverDataURL=blob=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('อ่านภาพปกไม่สำเร็จ'));reader.readAsDataURL(blob);});
+  const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+  function cropLayout(zoom=crop.zoom){
+    const w=coverCanvas.width,h=coverCanvas.height,scale=Math.max(w/crop.image.naturalWidth,h/crop.image.naturalHeight)*zoom;
+    const iw=crop.image.naturalWidth*scale,ih=crop.image.naturalHeight*scale;
+    const lx=Math.max(0,(iw-w)/2),ly=Math.max(0,(ih-h)/2);
+    return {w,h,iw,ih,lx,ly,ox:crop.x*lx,oy:crop.y*ly};
+  }
+  function drawPhotoCover(){
+    if(coverMode!=='photo'||!crop||!$('coverDialog').open)return;
+    const {w,h,iw,ih,ox,oy}=cropLayout(),ctx=coverCanvas.getContext('2d');
+    ctx.fillStyle='#111b26';ctx.fillRect(0,0,w,h);
+    ctx.drawImage(crop.image,(w-iw)/2+ox,(h-ih)/2+oy,iw,ih);
+    cropZoom.value=String(Math.round(crop.zoom*100));$('cropZoomValue').textContent=Math.max(1,Math.round(crop.zoom*100))+'%';
+  }
+  function changeCrop(zoom,ox,oy){
+    if(!crop||coverSaving)return;
+    crop.zoom=clamp(zoom,crop.min,4);
+    const {lx,ly}=cropLayout();
+    crop.x=lx?clamp(ox/lx,-1,1):0;crop.y=ly?clamp(oy/ly,-1,1):0;
+    drawPhotoCover();
+  }
+  function zoomCrop(value,from,to=from){
+    if(!crop||coverSaving)return;
+    const old=cropLayout(),z=clamp(value,crop.min,4),factor=z/crop.zoom;
+    changeCrop(z,(old.w/2+old.ox-from.x)*factor+to.x-old.w/2,(old.h/2+old.oy-from.y)*factor+to.y-old.h/2);
+  }
+  function cropCenter(){return {x:coverCanvas.width/2,y:coverCanvas.height/2};}
+  function cropPoint(e){const r=coverCanvas.getBoundingClientRect();return {x:(e.clientX-r.left)*coverCanvas.width/r.width,y:(e.clientY-r.top)*coverCanvas.height/r.height};}
+  const midpoint=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  coverCanvas.addEventListener('pointerdown',e=>{
+    if(!crop||coverSaving||coverMode!=='photo'||coverPointers.size>=2)return;
+    e.preventDefault();coverPointers.set(e.pointerId,cropPoint(e));coverCanvas.setPointerCapture(e.pointerId);
+  });
+  coverCanvas.addEventListener('pointermove',e=>{
+    if(!crop||coverSaving||!coverPointers.has(e.pointerId))return;
+    const prev=[...coverPointers.values()];coverPointers.set(e.pointerId,cropPoint(e));const next=[...coverPointers.values()];
+    if(prev.length===2){const before=distance(...prev);if(before>1)zoomCrop(crop.zoom*distance(...next)/before,midpoint(...prev),midpoint(...next));}
+    else{const {ox,oy}=cropLayout();changeCrop(crop.zoom,ox+next[0].x-prev[0].x,oy+next[0].y-prev[0].y);}
+  });
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])coverCanvas.addEventListener(name,e=>coverPointers.delete(e.pointerId));
+  coverCanvas.addEventListener('wheel',e=>{if(!crop||coverSaving||coverMode!=='photo')return;e.preventDefault();zoomCrop(crop.zoom*Math.exp(-e.deltaY*.002),cropPoint(e));},{passive:false});
+  coverCanvas.addEventListener('keydown',e=>{
+    if(!crop||coverSaving)return;
+    const delta={ArrowLeft:[-15,0],ArrowRight:[15,0],ArrowUp:[0,-15],ArrowDown:[0,15]}[e.key];
+    if(delta){e.preventDefault();const {ox,oy}=cropLayout();changeCrop(crop.zoom,ox+delta[0],oy+delta[1]);}
+  });
+  cropZoom.oninput=()=>zoomCrop(Number(cropZoom.value)/100,cropCenter());
+  $('cropFit').onclick=()=>{if(crop)changeCrop(crop.min,0,0);};
+  $('cropReset').onclick=()=>changeCrop(1,0,0);
   function drawCoverFrame(){
     const video=$('viewerVideo');
-    if(!$('coverDialog').open||video.readyState<2||!video.videoWidth)return;
+    if(coverMode!=='video'||coverSaving||!$('coverDialog').open||video.readyState<2||!video.videoWidth)return;
     const scale=Math.min(1,384/Math.max(video.videoWidth,video.videoHeight));
     coverCanvas.width=Math.max(1,Math.round(video.videoWidth*scale));
     coverCanvas.height=Math.max(1,Math.round(video.videoHeight*scale));
@@ -835,17 +907,53 @@
     $('coverTime').textContent=formatTime(video.currentTime);
     $('coverSave').disabled=false;
   }
-  $('viewerCover').onclick=()=>{
-    closeMenus();const video=$('viewerVideo');
-    if(!state.view||video.classList.contains('hidden'))return;
-    coverReturnTime=video.currentTime||0;coverWasPlaying=!video.paused;
-    video.pause();message('coverError');$('coverSave').disabled=true;
-    coverSeek.value=Number.isFinite(video.duration)&&video.duration>0?Math.round(video.currentTime/video.duration*1000):0;
-    openDialog('coverDialog');drawCoverFrame();
+  $('viewerCover').onclick=async()=>{
+    closeMenus();const id=state.view,item=state.items.find(x=>x.id===id);
+    if(!item||coverSaving||localView()||!navigator.onLine)return;
+    const session=++coverSession,epoch=state.epoch,dialog=$('coverDialog');
+    coverMode=video(item)?'video':'photo';crop=null;coverPointers.clear();coverCanvas.width=0;coverCanvas.height=0;
+    const photo=coverMode==='photo';
+    dialog.classList.toggle('photo-crop',photo);
+    $('coverTitle').textContent=photo?'จัดหน้าปกภาพ':'เลือกหน้าปกคลิป';
+    $('coverHint').textContent=photo?'กรอบ 4:3 ตรงกับปกในคลัง · ลากเลื่อน ใช้สองนิ้วหรือแถบซูมเพื่อจัดภาพ':'เลื่อนเพื่อเลือกภาพจากคลิปนี้';
+    hidden('coverScrub',photo);hidden('photoCropControls',!photo);coverCanvas.tabIndex=photo?0:-1;
+    message('coverError');$('coverSave').disabled=true;
+    if(!photo){
+      const v=$('viewerVideo');coverReturnTime=v.currentTime||0;coverWasPlaying=!v.paused;v.pause();
+      coverSeek.value=Number.isFinite(v.duration)&&v.duration>0?Math.round(v.currentTime/v.duration*1000):0;
+      openDialog('coverDialog');drawCoverFrame();return;
+    }
+    coverCanvas.width=480;coverCanvas.height=360;
+    coverCanvas.getContext('2d').fillStyle='#111b26';coverCanvas.getContext('2d').fillRect(0,0,480,360);
+    cropZoom.disabled=true;$('cropFit').disabled=true;$('cropReset').disabled=true;
+    openDialog('coverDialog');
+    const active=()=>session===coverSession&&epoch===state.epoch&&state.view===id&&dialog.open;
+    try{
+      const image=$('viewerImage');if(!image.complete||!image.naturalWidth)await image.decode();
+      if(!active())return;
+      if(!image.naturalWidth||!image.naturalHeight)throw Error('โหลดภาพต้นฉบับไม่สำเร็จ');
+      const min=Math.min(480/image.naturalWidth,360/image.naturalHeight)/Math.max(480/image.naturalWidth,360/image.naturalHeight);
+      let prior=null;
+      const controller=new AbortController();coverAbort=controller;
+      const timer=setTimeout(()=>controller.abort(),4000);
+      try{
+        const response=await fetch(imgURL(id)+'/cover',{cache:'no-store',credentials:'same-origin',signal:controller.signal});
+        if(response.ok){const raw=response.headers.get('x-cover-crop');if(raw)prior=JSON.parse(raw);}
+        await response.body?.cancel();
+      }catch{}finally{clearTimeout(timer);if(coverAbort===controller)coverAbort=null;}
+      if(!active())return;
+      crop={image,min,zoom:1,x:0,y:0};
+      if(prior&&Number.isFinite(prior.zoom)&&Number.isFinite(prior.x)&&Number.isFinite(prior.y)){
+        crop.zoom=clamp(prior.zoom,min,4);crop.x=clamp(prior.x,-1,1);crop.y=clamp(prior.y,-1,1);
+      }
+      cropZoom.min=String(Math.max(1,Math.floor(min*100)));
+      cropZoom.disabled=false;$('cropFit').disabled=false;$('cropReset').disabled=false;
+      drawPhotoCover();$('coverSave').disabled=false;
+    }catch(e){if(active())message('coverError',e.message||'เปิดภาพสำหรับจัดปกไม่สำเร็จ');}
   };
   coverSeek.oninput=()=>{
     const video=$('viewerVideo');
-    if(!Number.isFinite(video.duration)||video.duration<=0)return;
+    if(coverMode!=='video'||coverSaving||!Number.isFinite(video.duration)||video.duration<=0)return;
     $('coverSave').disabled=true;
     video.currentTime=Math.min(video.duration,Number(coverSeek.value)/1000*video.duration);
     $('coverTime').textContent=formatTime(video.currentTime);
@@ -853,7 +961,9 @@
   $('viewerVideo').addEventListener('seeked',drawCoverFrame);
   $('viewerVideo').addEventListener('loadeddata',drawCoverFrame);
   $('coverDialog').addEventListener('close',()=>{
-    if($('viewer').open){
+    const mode=coverMode;coverMode='';coverSession++;coverAbort?.abort();coverAbort=null;crop=null;coverPointers.clear();
+    coverCanvas.width=0;coverCanvas.height=0;coverSeek.disabled=false;lockDialog('coverDialog',false);
+    if(mode==='video'&&$('viewer').open){
       const video=$('viewerVideo');
       if(Number.isFinite(coverReturnTime))video.currentTime=coverReturnTime;
       if(coverWasPlaying)video.play().catch(()=>{});
@@ -861,26 +971,31 @@
   });
   $('coverSave').onclick=async()=>{
     if(coverSaving||!state.view||!coverCanvas.width||$('coverSave').disabled)return;
-    const id=state.view,item=state.items.find(x=>x.id===id),epoch=state.epoch;
-    if(!item||!video(item))return;
-    coverSaving=true;$('coverSave').disabled=true;message('coverError');
+    const id=state.view,item=state.items.find(x=>x.id===id),epoch=state.epoch,session=coverSession,photo=coverMode==='photo';
+    if(!item||(photo?!crop:!video(item)))return;
+    const cropHeader=photo?JSON.stringify({zoom:crop.zoom,x:crop.x,y:crop.y}):'';
+    coverSaving=true;lockDialog('coverDialog',true);$('coverSave').disabled=true;coverSeek.disabled=true;cropZoom.disabled=true;$('cropFit').disabled=true;$('cropReset').disabled=true;message('coverError');
+    const active=()=>epoch===state.epoch&&state.view===id&&session===coverSession&&$('coverDialog').open;
     try{
       let blob;
       for(const quality of [.8,.6,.4]){
+        if(!active())return;
         blob=await new Promise(resolve=>coverCanvas.toBlob(resolve,'image/webp',quality));
         if(blob&&blob.size<=256*1024)break;
       }
-      if(!blob||blob.type!=='image/webp'||blob.size>256*1024)throw Error('ภาพปกใหญ่เกินไป เลือกเฟรมอื่นแล้วลองใหม่');
-      await api(imgURL(id)+'/cover',{method:'PUT',headers:{'content-type':'image/webp'},body:blob});
-      if(epoch!==state.epoch||state.view!==id)return;
-      const data=coverCanvas.toDataURL('image/webp',.7),key=item.coverVersion||gallery.key(item);
-      covers.put(key,data);rememberCover(item,key,data);
+      if(!blob||blob.type!=='image/webp'||blob.size>256*1024)throw Error('ภาพปกใหญ่เกินไป ลองจัดภาพใหม่');
+      const data=await coverDataURL(blob);
+      if(!active())return;
+      await api(imgURL(id)+'/cover',{method:'PUT',headers:{'content-type':'image/webp',...(photo?{'x-cover-crop':cropHeader}:{})},body:blob});
+      if(!active())return;
+      const key=item.coverVersion||gallery.key(item);covers.put(key,data);rememberCover(item,key,data);
+      const card=$('grid').querySelector('[data-view="'+id+'"]');
+      if(photo){const image=card?.querySelector('[data-cloud-thumb]');if(image)image.src=data;}
+      else{const tile=card?.querySelector('.video-tile');if(tile){const image=new Image();image.className='video-cover';image.alt='';image.src=data;tile.replaceChildren(image);}}
       closeDialog('coverDialog');
-      const card=$('grid').querySelector('[data-view="'+id+'"] .video-tile');
-      if(card){const image=new Image();image.className='video-cover';image.alt='';image.src=data;card.replaceChildren(image);}
-      toast('บันทึกหน้าปกคลิปแล้ว');
-    }catch(error){if(epoch===state.epoch)message('coverError',error.message);}
-    finally{coverSaving=false;if($('coverDialog').open)$('coverSave').disabled=false;}
+      toast(photo?'บันทึกหน้าปกภาพแล้ว':'บันทึกหน้าปกคลิปแล้ว');
+    }catch(error){if(active())message('coverError',error.message);}
+    finally{coverSaving=false;if(active()){lockDialog('coverDialog',false);$('coverSave').disabled=false;coverSeek.disabled=false;cropZoom.disabled=!photo;$('cropFit').disabled=!photo;$('cropReset').disabled=!photo;}}
   };
   // One MediaStore transaction per original file. The single viewer and the
   // bulk dialog share this bounded streaming path and never use Downloads.
@@ -1141,7 +1256,7 @@
   $('viewer').addEventListener('cancel',e=>{if(mediaFull){e.preventDefault();exitMediaFullscreen();}});
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mediaFull){e.preventDefault();exitMediaFullscreen();}},true);
   $('viewer').addEventListener('close',()=>{$('viewerImage').removeAttribute('src');clearVideo();revokeView();state.view='';closeMenus();});
-  document.addEventListener('keydown',e=>{if(!$('viewer').open||$('actionDialog').open||$('albumDialog').open)return;if(mediaFull||e.target===$('viewerVideo')||e.target.closest?.('.video-controls'))return;if(e.key==='ArrowLeft'){e.preventDefault();step(-1);}if(e.key==='ArrowRight'){e.preventDefault();step(1);}});
+  document.addEventListener('keydown',e=>{if(!$('viewer').open||$('actionDialog').open||$('albumDialog').open||$('coverDialog').open)return;if(mediaFull||e.target===$('viewerVideo')||e.target.closest?.('.video-controls'))return;if(e.key==='ArrowLeft'){e.preventDefault();step(-1);}if(e.key==='ArrowRight'){e.preventDefault();step(1);}});
   $('viewerAdd').onclick=()=>{if(!state.view)return;state.member=state.view;if(!state.albums.length){action({title:'สร้างอัลบั้มก่อน',text:'ตั้งชื่ออัลบั้มใหม่เพื่อจัดเก็บภาพนี้',name:'',button:'สร้างและเพิ่ม',run:async name=>{if(!name)throw Error('กรุณาตั้งชื่ออัลบั้ม');const id=state.member,a=await api('/api/albums',{method:'POST',body:JSON.stringify({name})});await api(albumURL(a.id)+'/images/'+encodeURIComponent(id),{method:'PUT'});await loadAlbums();await load(true);closeDialog('viewer');toast('สร้างอัลบั้มและเพิ่มภาพแล้ว');}});return;}
     selectOptions($('memberAlbum'),false,state.album);message('memberError');openDialog('albumDialog');};
   $('memberCancel').onclick=()=>{if($('albumDialog').dataset.busy!=='1')closeDialog('albumDialog');};

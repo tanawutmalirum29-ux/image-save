@@ -36,7 +36,7 @@ const items = Array.from({ length: 75 }, (_, n) => {
   return { id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `image-${String(i).padStart(3, '0')}.png`, mime: 'image/png', sizeBytes: png.length, createdAt: 1700000000000 + i * 60000, archivedAt: 1700000000000 + i * 60000 };
 });
 const emptyAlbum = { id: '20000000-1111-4111-8111-000000000000', name: 'อัลบั้มใหม่' };
-const manualCovers = new Map();
+const manualCovers = new Map(),manualCrop = new Map();
 const deletedCacheFixtures = new Set();
 const bulkDeleted=new Set(),bulkFailRemove=new Set(),bulkMembership=new Map([[albumFixture.id,new Set(items.slice(0,3).map(x=>x.id))],[emptyAlbum.id,new Set()]]);
 const requests = [];
@@ -52,11 +52,11 @@ const server = createServer(async (request, response) => {
       if(cover){
         if(request.method==='PUT'){
           const chunks=[];for await(const part of request)chunks.push(part);
-          manualCovers.set(cover[1],Buffer.concat(chunks));return json(200,{ok:true});
+          manualCovers.set(cover[1],Buffer.concat(chunks));if(request.headers['x-cover-crop'])manualCrop.set(cover[1],request.headers['x-cover-crop']);return json(200,{ok:true});
         }
         const bytes=manualCovers.get(cover[1]);
         if(!bytes)return json(404,{error:'ยังไม่ได้เลือกภาพปก'});
-        response.writeHead(200,{'content-type':'image/webp','cache-control':'private, no-store'});response.end(bytes);return;
+        response.writeHead(200,{'content-type':'image/webp','cache-control':'private, no-store',...(manualCrop.has(cover[1])?{'x-cover-crop':manualCrop.get(cover[1])}:{})});response.end(bytes);return;
       }
       if(scenario==='upload-progress'&&url.pathname==='/api/images'&&request.method==='POST'){
         let size=0;for await(const part of request)size+=part.length;
@@ -405,6 +405,38 @@ try {
       assert.equal(columns[3],columns[0]);
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
+  });
+  await check('photo cover preview matches gallery, pans, zooms and survives reload',async()=>{
+    const {context,page,errors}=await fixture(393,'current');
+    const id=items[2].id,card=page.locator('#grid [data-view="'+id+'"]');
+    try{
+      await card.click();
+      await page.waitForFunction(()=>document.getElementById('viewerImage').naturalWidth>0);
+      const original=await page.locator('#viewerImage').getAttribute('src');
+      await page.locator('#viewerMenu summary').click();await page.locator('#viewerCover').click();
+      await page.waitForFunction(()=>!document.getElementById('coverSave').disabled);
+      const ratio=await page.locator('#coverPreview').evaluate(el=>({width:el.width,height:el.height,ratio:el.getBoundingClientRect().width/el.getBoundingClientRect().height}));
+      assert.equal(ratio.width/ratio.height,4/3);assert.ok(Math.abs(ratio.ratio-4/3)<0.02);
+      await page.locator('#cropFit').click();assert.ok(Number(await page.locator('#cropZoom').inputValue())<100);
+      await page.locator('#cropReset').click();assert.equal(await page.locator('#cropZoom').inputValue(),'100');
+      await page.locator('#cropZoom').evaluate(el=>{el.value='200';el.dispatchEvent(new Event('input',{bubbles:true}));});
+      const canvas=page.locator('#coverPreview'),box=await canvas.boundingBox();
+      await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+      await page.mouse.move(box.x+box.width*.65,box.y+box.height*.65,{steps:4});await page.mouse.up();
+      await page.locator('#coverSave').click();await page.waitForFunction(()=>!document.getElementById('coverDialog').open);
+      const crop=JSON.parse(manualCrop.get(id));assert.equal(crop.zoom,2);assert.ok(crop.x>0&&crop.y>0);
+      assert.ok(manualCovers.get(id)?.length>20);
+      const expected='data:image/webp;base64,'+manualCovers.get(id).toString('base64');
+      assert.equal(await card.locator('[data-cloud-thumb]').getAttribute('src'),expected);
+      assert.equal(await page.locator('#viewerImage').getAttribute('src'),original);
+      await page.locator('#closeViewer').click();await page.reload();
+      await page.locator('#password').fill(password);await page.locator('#loginButton').click();
+      await page.waitForFunction(({id,expected})=>document.querySelector('[data-view="'+id+'"] [data-cloud-thumb]')?.src===expected,{id,expected});
+      await card.click();await page.locator('#viewerMenu summary').click();await page.locator('#viewerCover').click();
+      await page.waitForFunction(()=>!document.getElementById('coverSave').disabled);
+      assert.equal(await page.locator('#cropZoom').inputValue(),'200');
+      assert.deepEqual(errors,[]);
+    }finally{manualCovers.delete(id);manualCrop.delete(id);await context.close();}
   });
   await check('incremental-gallery-preserves-unmodified-cover-and-catalog',async()=>{
     const {context,page,errors}=await fixture(393,'cover-cache');
