@@ -161,6 +161,10 @@ async function fixture(width = 393, scenario = 'current') {
       state.uiCalls=[];state.uiOnline=true;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.uiOnline});window.VaultUiUpdate={onmessage:null,postMessage(op){state.uiCalls.push(op);const legacy=scenario.endsWith('-16');const status=op==='status'?'bundled':op==='reset'?'reset':'ready';const value=legacy?status:JSON.stringify({status,source:'bundled',apkVersion:scenario.endsWith('-19')?'1.0.2':scenario.endsWith('-18')?'1.0.1':'1.0.0-alpha.17',...(status==='ready'?{pending:true,pendingVersion:nextUiVersion,pendingRevision:'bbbbbbbbbbbb'}:{})});setTimeout(()=>this.onmessage?.({data:value}),5);}};
     }
     state.uploadJobs=[{key:'fixture-job',name:'fixture-upload.png',status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}];
+    if(scenario==='picker-recovery'){
+      state.savedDraft={count:3,album:'',active:false,busy:false};state.draftCalls=[];
+      window.VaultDraft=bridge(request=>{state.draftCalls.push(request.op);if(request.op==='discard'||request.op==='complete')state.savedDraft={count:0,busy:false};return {ok:true,...state.savedDraft};});
+    }
     window.VaultUpload = bridge(request => { if(request.queueOp){const job=state.uploadJobs.find(j=>j.key===request.key);if(job&&request.queueOp==='remove')state.uploadJobs=[];else if(job&&['pause','resume'].includes(request.queueOp)){job.paused=request.queueOp==='pause';job.status=job.paused?'พัก':'กำลังอัปโหลด';}return {ok:true,wifi:true,rate:25,jobs:state.uploadJobs};}if (request.queue || request.cancel) return { ok: true }; state.uploadCalls++;state.lastUpload=request.tickets;if(state.acceptUpload){state.uploadJobs=request.tickets.map((t,i)=>({key:'live-'+i,name:t.name,status:'กำลังอัปโหลด',percent:20,speed:15,paused:false,editable:true}));return {ok:true};}return { ok: false, error: 'จำลองคิว Android ไม่พร้อม' }; });
     window.VaultDownload = bridge(request => {
       if (request.op === 'start') { state.started++; state.running = true; state.jobs = request.jobs; return { ok: true }; }
@@ -561,6 +565,24 @@ try {
       assert.equal(await page.locator('.viewer-top').isVisible(),true);
       await page.locator('#closeViewer').click();
       await page.waitForFunction(()=>!document.getElementById('viewerVideo').hasAttribute('src'));
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+  await check('saved-upload-selection-recovery-and-explicit-discard',async()=>{
+    const {context,page,errors}=await fixture(360,'picker-recovery');
+    try{
+      await page.locator('#toggleUpload').click();
+      await page.locator('#uploadRecovery').waitFor({state:'visible'});
+      assert.match(await page.locator('#uploadRecoveryText').innerText(),/3 ไฟล์/);
+      assert.equal(await page.locator('#uploadButton').isDisabled(),true,'references alone must not authorize upload');
+      await page.locator('#cancelUpload').click();
+      await page.locator('#toggleUpload').click();
+      await page.locator('#uploadRecovery').waitFor({state:'visible'});
+      await page.locator('#discardDraft').click();
+      await page.locator('#confirmDialog[open]').waitFor();
+      await page.locator('#confirmAccept').click();
+      await page.locator('#uploadRecovery').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>window.__nativeFixture.draftCalls.filter(op=>op==='discard').length),1);
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   });
