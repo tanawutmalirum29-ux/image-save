@@ -75,7 +75,7 @@ public final class BackgroundUpload extends Service {
                     if(j.paused||j.retryAt>SystemClock.elapsedRealtime())continue;
                     worked=true;current=j;
                     try{
-                        if(j.removed){JSONObject result=call(origin,j,"cancel",-1,null);if(result.optBoolean("completed")){j.removed=false;finish(j);}else{j.failed=true;j.status="ยกเลิกแล้ว";}}
+                        if(j.removed){JSONObject result=call(origin,j,"cancel",-1,null,0);if(result.optBoolean("completed")){j.removed=false;finish(j);}else{j.failed=true;j.status="ยกเลิกแล้ว";}}
                         else process(origin,j);
                     }catch(Permanent ex){j.failed=true;j.status=j.removed?"ยกเลิกแล้ว (รอล้างส่วนชั่วคราว)":"ไม่สำเร็จ · HTTP "+ex.code;}
                     catch(Exception ex){if(!j.paused&&!j.removed){j.status="รอการเชื่อมต่อ · จะลองใหม่";j.retryAt=SystemClock.elapsedRealtime()+5000;}else if(j.removed){j.status="รอยกเลิกเมื่อเชื่อมต่อ";j.retryAt=SystemClock.elapsedRealtime()+5000;}}
@@ -84,12 +84,15 @@ public final class BackgroundUpload extends Service {
                 if(!pending)break;if(!worked)SystemClock.sleep(750);
             }
             for(Job j:list)if(!j.terminal()){j.failed=true;j.status=j.removed?"ยกเลิกแล้ว (รอล้างส่วนชั่วคราว)":"หมดเวลางานอัปโหลด";}
+            boolean allFinished=true;for(Job j:list)if(!j.finished||j.removed)allFinished=false;
+            String draftId=intent.getStringExtra("draftId");
+            if(allFinished&&draftId!=null)UploadDraft.clear(this,origin,draftId);
         }catch(Exception ignored){}
         finally{VideoImport.deletePrepared(this,intent.getClipData());new Handler(Looper.getMainLooper()).post(()->{stopForeground(STOP_FOREGROUND_REMOVE);int ok=0,duplicates=0;for(Job j:jobs){if(j.duplicate)duplicates++;else if(j.finished)ok++;}notifySafe(ID+1,notice("อัปโหลดสำเร็จ "+ok+"/"+jobs.length+" · ข้ามไฟล์ซ้ำ "+duplicates,0,0,false));stopSelf();});}
     }
     private void process(String origin,Job j)throws Exception{
         if(j.size<1||(j.size-1)/CHUNK+1>MAX_PARTS)throw new Permanent(400);
-        JSONObject status=call(origin,j,"status",-1,null);
+        JSONObject status=call(origin,j,"status",-1,null,0);
         if(status.optBoolean("duplicate")){skipDuplicate(j);return;}if(status.optBoolean("completed")){finish(j);return;}
         if(status.optInt("chunkSize")!=CHUNK)throw new Permanent(400);
         int next=status.getInt("next"),count=(int)((j.size+CHUNK-1)/CHUNK);
@@ -99,15 +102,16 @@ public final class BackgroundUpload extends Service {
             if(in==null)throw new Permanent(400);
             long skip=j.sent;while(skip>0){long n=in.skip(skip);if(n<=0){if(in.read()==-1)throw new Permanent(400);n=1;}skip-=n;}
             while(next<count&&!stopping&&!j.paused&&!j.removed){
-                int len=(int)Math.min(CHUNK,j.size-(long)next*CHUNK);byte[] bytes=new byte[len];int at=0;
-                while(at<len){int n=in.read(bytes,at,len-at);if(n<0)throw new Permanent(400);at+=n;}
+                int len=(int)Math.min(CHUNK,j.size-(long)next*CHUNK);
                 if(j.paused||j.removed||stopping)return;
-                JSONObject result=call(origin,j,"part",next,bytes);if(result.optBoolean("duplicate")){skipDuplicate(j);return;}int confirmed=result.getInt("next");
+                // R2 still uses 16 MiB parts; stream a small buffer from the original URI.
+                // A failed request reopens the URI at the server-confirmed offset.
+                JSONObject result=call(origin,j,"part",next,in,len);if(result.optBoolean("duplicate")){skipDuplicate(j);return;}int confirmed=result.getInt("next");
                 if(confirmed!=next+1)throw new IOException("Unexpected confirmation");next=confirmed;j.sent=Math.min(j.size,(long)next*CHUNK);j.inFlight=j.sent;j.speed=0;update();
             }
         }
         if(stopping||j.paused||j.removed)return;
-        j.finalizing=true;j.status="กำลังบันทึก";JSONObject result=call(origin,j,"finish",-1,null);
+        j.finalizing=true;j.status="กำลังบันทึก";JSONObject result=call(origin,j,"finish",-1,null,0);
         if(result.optBoolean("duplicate")){skipDuplicate(j);return;}if(!result.optBoolean("completed"))throw new IOException("Not finalized");finish(j);
     }
     private void skipDuplicate(Job j){j.duplicate=true;j.sent=j.size;j.inFlight=j.size;j.speed=0;j.finished=true;j.status="ข้าม · ชื่อไฟล์ซ้ำ";}
@@ -115,20 +119,22 @@ public final class BackgroundUpload extends Service {
     private static final class Permanent extends IOException{final int code;Permanent(int c){code=c;}}
     private int currentRate(){long now=SystemClock.elapsedRealtime();if(networkChecked==0||now-networkChecked>=1000){cachedWifi=TransferPolicy.wifi(this);networkChecked=now;}return TransferPolicy.uploadRate(this,cachedWifi);}
     private boolean mayWrite(Job j){return !stopping&&!j.paused&&!j.removed&&SystemClock.elapsedRealtime()<deadline;}
-    private JSONObject call(String origin,Job j,String action,int index,byte[] bytes)throws Exception{
+    private JSONObject call(String origin,Job j,String action,int index,InputStream source,int length)throws Exception{
         if(stopping)throw new IOException("Stopped");
         String path="/api/background-upload-chunks?action="+action+(index>=0?"&index="+index:"");
         HttpsURLConnection c=(HttpsURLConnection)new URL(origin+path).openConnection();active=c;
         try{
-            c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(bytes==null?0:bytes.length);c.setRequestProperty("Content-Type","application/octet-stream");c.setRequestProperty("X-Vault-Upload-Ticket",j.ticket.getString("ticket"));
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(length);c.setRequestProperty("Content-Type","application/octet-stream");c.setRequestProperty("X-Vault-Upload-Ticket",j.ticket.getString("ticket"));
             if(!action.equals("cancel")&&(j.paused||j.removed))throw new IOException("Paused");
             try(OutputStream out=c.getOutputStream()){
-                if(bytes!=null){long sampleAt=SystemClock.elapsedRealtime(),sampleBytes=0;j.inFlight=j.sent;j.speed=0;
-                    for(int p=0;p<bytes.length;){
+                if(source!=null){long sampleAt=SystemClock.elapsedRealtime(),sampleBytes=0;j.inFlight=j.sent;j.speed=0;
+                    byte[] buffer=new byte[8192];
+                    for(int p=0;p<length;){
                         if(!mayWrite(j))throw new IOException("Paused");
-                        int cap=currentRate(),n=Math.min(bytes.length-p,cap==0?8192:Math.max(256,Math.min(4096,cap*200)));
+                        int cap=currentRate(),want=Math.min(length-p,cap==0?buffer.length:Math.max(256,Math.min(4096,cap*200)));
+                        int n=source.read(buffer,0,want);if(n<0)throw new Permanent(400);if(n==0)throw new IOException("Document returned no bytes");
                         TransferPacer.await(n,this::currentRate,SystemClock::elapsedRealtime,SystemClock::sleep,()->mayWrite(j));
-                        out.write(bytes,p,n);p+=n;j.inFlight=Math.min(j.size,j.sent+p);sampleBytes+=n;
+                        out.write(buffer,0,n);p+=n;j.inFlight=Math.min(j.size,j.sent+p);sampleBytes+=n;
                         long now=SystemClock.elapsedRealtime();if(now-sampleAt>=1000){j.speed=(int)Math.round(sampleBytes/(double)(now-sampleAt));sampleAt=now;sampleBytes=0;}
                     }
                 }
