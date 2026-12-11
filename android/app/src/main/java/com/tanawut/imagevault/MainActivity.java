@@ -25,7 +25,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final int PICK=701;
+    private static final int PICK=701, PICK_MEDIA=702;
+    private static final long PICKER_GRACE_MS=15*60*1000L;
     private static final int BG=Color.rgb(17,19,23);
     private WebView web;
     private FrameLayout root;
@@ -39,6 +40,8 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> picker;
     private Uri[] uploadSelection;
     private boolean mediaPicker;
+    private String activeDraftId, pickerAlbum="";
+    private android.app.AlertDialog draftDialog;
     private java.util.concurrent.Future<?> videoPreparation;
     private final ExecutorService videoImports=Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
@@ -58,6 +61,8 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         prefs=getSharedPreferences("vault-config",MODE_PRIVATE);
         VideoImport.cleanStaleOnce(this);
+        if(saved!=null){picking=saved.getBoolean("vaultPicking");pickerStarted=saved.getLong("vaultPickerStarted");}
+        pickerAlbum=prefs.getString("picker-album","");
         root=new FrameLayout(this);root.setBackgroundColor(BG);setContentView(root);
         if(Build.VERSION.SDK_INT>=30)root.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
@@ -102,26 +107,59 @@ public final class MainActivity extends Activity {
             @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError err){if(req.isForMainFrame()){mainError=true;showError("เปิดคลังไม่ได้ · ตรวจสอบอินเทอร์เน็ต หรือเข้าออนไลน์ครั้งแรกก่อน");}}
             @Override public void onReceivedHttpError(WebView v,WebResourceRequest req,WebResourceResponse response){if(req.isForMainFrame()&&WebShellPolicy.isBundlePath(req.getUrl().toString())){mainError=true;showError("เปิดหน้าจอแอปไม่ได้ กรุณาตรวจสอบไฟล์ APK ที่ติดตั้ง");}}
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(!allowed(Uri.parse(url))){mainError=true;v.stopLoading();showError("ไม่อนุญาตให้ออกจากโดเมนคลัง");}}
+            @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
+                if(v!=web)return true;
+                // A terminated renderer cannot be reused. Preserve the native draft and lock the replacement.
+                generation++;invalidateExport();hideFullScreenView();
+                if(videoPreparation!=null){videoPreparation.cancel(true);videoPreparation=null;}
+                picker=null;activeDraftId=null;web=null;root.removeView(v);v.destroy();releaseSelection();
+                if(draftDialog!=null){draftDialog.dismiss();draftDialog=null;}
+                reopen=true;showCover();
+                if(foreground&&!picking){reopen=false;openVault();}
+                return true;
+            }
             @Override public void onPageFinished(WebView v,String url){if(v==web&&!mainError&&!reopen&&allowed(Uri.parse(url))){hideCover();if(bundledHome.equals(url)){if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))v.evaluateJavascript("window.vaultAutoCheckUi?.()",null);else shell.updates.check(false,null);}}}
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public void onShowCustomView(View view, CustomViewCallback callback){showFullScreenView(view,callback);}
             @Override public void onHideCustomView(){hideFullScreenView();}
             @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams params){
-                if(!allowed(Uri.parse(view.getUrl())))return false;
-                if(videoPreparation!=null)return false;
+                if(!foreground||!allowed(Uri.parse(view.getUrl())))return false;
+                if(videoPreparation!=null||picking||draftDialog!=null)return false;
                 if(picker!=null)picker.onReceiveValue(null);
-                picker=callback;Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                picker=callback;
+                Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 String[] types=params.getAcceptTypes();
-                // Document providers may mislabel MPEG-TS as MP4, text or
-                // octet-stream. Permit selection and inspect the actual bytes.
                 mediaPicker=types!=null&&String.join(",",types).contains("video/");
                 if(!mediaPicker&&types!=null&&types.length>0&&!java.util.Arrays.asList(types).contains("")&&!java.util.Arrays.asList(types).contains("*/*")){
                     intent.putExtra(Intent.EXTRA_MIME_TYPES,types);
                 }
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);picking=true;pickerStarted=SystemClock.elapsedRealtime();
-                try{startActivityForResult(intent,PICK);}catch(ActivityNotFoundException ex){picking=false;picker.onReceiveValue(null);picker=null;}
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);
+                if(!mediaPicker){launchPicker(intent,PICK);return true;}
+                if(BackgroundUpload.running){finishPicker(null);Toast.makeText(MainActivity.this,"กรุณารอคิวอัปโหลดเดิมก่อนเลือกชุดใหม่",Toast.LENGTH_LONG).show();return true;}
+                UploadDraft.Entry draft=UploadDraft.get(MainActivity.this,origin);
+                Runnable chooseNew=()->view.evaluateJavascript("document.getElementById('uploadAlbum')?.value||''",value->{
+                    if(view!=web||picker!=callback||!foreground)return;
+                    try{pickerAlbum=new org.json.JSONArray("["+value+"]").getString(0);}catch(Exception e){pickerAlbum="";}
+                    prefs.edit().putString("picker-album",pickerAlbum).commit();
+                    launchPicker(intent,PICK_MEDIA);
+                });
+                if(draft!=null){
+                    draftDialog=new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setTitle("พบรายการอัปโหลดที่บันทึกไว้").setMessage("กู้คืน "+draft.uris.length+" ไฟล์ โดยไม่ต้องเลือกใหม่ หรือเลือกไฟล์ชุดใหม่")
+                        .setPositiveButton("กู้คืน",(d,w)->{
+                            if(view!=web||picker!=callback||!foreground)return;
+                            if(!UploadDraft.readable(MainActivity.this,draft)){finishPicker(null);Toast.makeText(MainActivity.this,"สิทธิ์เข้าถึงไฟล์หมดแล้ว กรุณาเลือกไฟล์ใหม่",Toast.LENGTH_LONG).show();return;}
+                            activeDraftId=draft.id;
+                            view.evaluateJavascript("window.vaultRestoreUploadAlbum?.("+JSONObject.quote(draft.album)+")",null);
+                            prepareSelection(draft.uris);
+                        })
+                        .setNeutralButton("เลือกใหม่",(d,w)->chooseNew.run()).setNegativeButton("ยกเลิก",(d,w)->finishPicker(null))
+                        .setOnCancelListener(d->finishPicker(null)).create();
+                    draftDialog.setOnDismissListener(d->draftDialog=null);draftDialog.show();
+                }else chooseNew.run();
                 return true;
             }
             @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
@@ -193,6 +231,30 @@ public final class MainActivity extends Activity {
                     reply.postMessage(result.toString());
                 }catch(Exception e){reply.postMessage(errorJSON(e.getMessage()));}
             });
+            WebViewCompat.addWebMessageListener(web,"VaultDraft",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
+                if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!bundledHome.equals(view.getUrl())){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
+                try{
+                    String raw=message.getData();if(raw==null||raw.length()>2048)throw new IllegalArgumentException("ข้อมูลไม่ถูกต้อง");
+                    JSONObject msg=new JSONObject(raw);String op=msg.optString("op");
+                    UploadDraft.Entry d=UploadDraft.get(this,origin);
+                    if("album".equals(op)&&d!=null&&d.id.equals(activeDraftId)){
+                        String album=msg.optString("album");if(album.length()>128)throw new IllegalArgumentException("อัลบั้มไม่ถูกต้อง");
+                        if(!UploadDraft.setAlbum(this,origin,d.id,album))throw new IllegalStateException("บันทึกอัลบั้มไม่สำเร็จ");
+                    }else if("complete".equals(op)&&d!=null&&d.id.equals(activeDraftId)){
+                        if(!UploadDraft.clear(this,origin,d.id))throw new IllegalStateException("ล้างรายการไม่สำเร็จ");
+                        activeDraftId=null;releaseSelection();
+                    }else if("discard".equals(op)){
+                        if(BackgroundUpload.running)throw new IllegalStateException("มีคิวอัปโหลดอยู่");
+                        if(d!=null&&!UploadDraft.clear(this,origin,d.id))throw new IllegalStateException("ล้างรายการไม่สำเร็จ");
+                        activeDraftId=null;releaseSelection();
+                    }else if("detach".equals(op)){activeDraftId=null;releaseSelection();}
+                    else if(!"status".equals(op)&&!"album".equals(op)&&!"complete".equals(op))throw new IllegalArgumentException("คำสั่งไม่ถูกต้อง");
+                    d=UploadDraft.get(this,origin);
+                    JSONObject result=new JSONObject().put("ok",true).put("count",d==null?0:d.uris.length).put("busy",BackgroundUpload.running);
+                    if(d!=null)result.put("album",d.album).put("active",d.id.equals(activeDraftId));
+                    reply.postMessage(result.toString());
+                }catch(Exception e){reply.postMessage(errorJSON(e.getMessage()));}
+            });
             WebViewCompat.addWebMessageListener(web,"VaultUpload",Collections.singleton(origin),(view,message,sourceOrigin,isMainFrame,reply)->{
                 if(view!=web||!foreground||!isMainFrame||!allowed(sourceOrigin)||!allowed(Uri.parse(view.getUrl()))){reply.postMessage(errorJSON("แอปถูกล็อก"));return;}
                 try{
@@ -206,9 +268,9 @@ public final class MainActivity extends Activity {
                     if(BackgroundUpload.running)throw new IllegalStateException("มีงานอัปโหลดอยู่แล้ว");
                     android.content.ClipData clip=android.content.ClipData.newRawUri("upload",uploadSelection[0]);
                     for(int i=1;i<uploadSelection.length;i++)clip.addItem(new android.content.ClipData.Item(uploadSelection[i]));
-                    Intent task=new Intent(this,BackgroundUpload.class).putExtra("origin",origin).putExtra("tickets",tickets.toString());
+                    Intent task=new Intent(this,BackgroundUpload.class).putExtra("origin",origin).putExtra("tickets",tickets.toString()).putExtra("draftId",activeDraftId);
                     task.setClipData(clip);task.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startForegroundService(task);uploadSelection=null;
+                    startForegroundService(task);uploadSelection=null;activeDraftId=null;
                     reply.postMessage("{\"ok\":true}");
                     // Do not request permissions here: the permission activity can pause and destroy the WebView before its reply is rendered. Foreground service works without the optional notification permission.
                 }catch(Exception e){reply.postMessage(errorJSON(e.getMessage()));}
@@ -346,7 +408,7 @@ public final class MainActivity extends Activity {
         if(videoPreparation!=null){videoPreparation.cancel(true);videoPreparation=null;}
         if(picker!=null){picker.onReceiveValue(null);picker=null;}
     }
-    private void disposeWeb(){hideFullScreenView();generation++;cancelVideoPreparation();if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}releaseSelection();}
+    private void disposeWeb(){hideFullScreenView();generation++;if(draftDialog!=null){draftDialog.dismiss();draftDialog=null;}activeDraftId=null;cancelVideoPreparation();if(web!=null){WebView old=web;web=null;old.stopLoading();old.onPause();root.removeView(old);old.destroy();}releaseSelection();}
 
     private void hideCover(){if(cover!=null){root.removeView(cover);cover=null;}}
     private void showCover(){hideCover();TextView t=text("Image Vault",22);t.setGravity(Gravity.CENTER);t.setBackgroundColor(BG);cover=t;root.addView(t,new FrameLayout.LayoutParams(-1,-1));}
@@ -357,21 +419,42 @@ public final class MainActivity extends Activity {
         cover=box;root.addView(box,new FrameLayout.LayoutParams(-1,-1));
     }
     @Override protected void onPause(){hideFullScreenView();if(queueDialog!=null)queueDialog.dismiss();foreground=false;invalidateExport();super.onPause();if(web!=null){showCover();if(!picking){reopen=true;web.evaluateJavascript("window.dispatchEvent(new Event('vault-native-lock'))",null);disposeWeb();}else web.onPause();}}
-    @Override protected void onResume(){super.onResume();foreground=true;if(reopen){reopen=false;openVault();}else if(web!=null)web.onResume();}
+    @Override protected void onResume(){super.onResume();foreground=true;if(reopen&&!picking){reopen=false;openVault();}else if(web!=null)web.onResume();}
+    private void launchPicker(Intent intent,int request){
+        picking=true;pickerStarted=SystemClock.elapsedRealtime();
+        try{startActivityForResult(intent,request);}catch(ActivityNotFoundException ex){picking=false;finishPicker(null);}
+    }
+    private void finishPicker(Uri[] result){
+        if(picker!=null){ValueCallback<Uri[]> cb=picker;picker=null;cb.onReceiveValue(result);}
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        out.putBoolean("vaultPicking",picking);out.putLong("vaultPickerStarted",pickerStarted);super.onSaveInstanceState(out);
+    }
     @Override protected void onActivityResult(int request,int result,Intent data){
-        super.onActivityResult(request,result,data);if(request!=PICK)return;boolean expired=SystemClock.elapsedRealtime()-pickerStarted>120000;picking=false;
-        if(expired){if(picker!=null){picker.onReceiveValue(null);picker=null;}reopen=true;disposeWeb();return;}
-        hideCover();
-        if(picker==null)return;
+        super.onActivityResult(request,result,data);if(request!=PICK&&request!=PICK_MEDIA)return;
+        boolean expired=pickerStarted<=0||SystemClock.elapsedRealtime()-pickerStarted>PICKER_GRACE_MS;picking=false;
         Uri[] uris=null;
         if(result==RESULT_OK&&data!=null){
             if(data.getClipData()!=null){uris=new Uri[data.getClipData().getItemCount()];for(int i=0;i<uris.length;i++)uris[i]=data.getClipData().getItemAt(i).getUri();}
             else if(data.getData()!=null)uris=new Uri[]{data.getData()};
         }
         if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())){uris=null;break;}
-        if(uris==null){picker.onReceiveValue(null);picker=null;return;}
-        if(!mediaPicker){releaseSelection();picker.onReceiveValue(uris);picker=null;return;}
-        if(uris.length>30){picker.onReceiveValue(null);picker=null;Toast.makeText(this,"เลือกได้สูงสุด 30 ไฟล์ต่อชุด",Toast.LENGTH_LONG).show();return;}
+        if(request==PICK_MEDIA&&uris!=null){
+            if(uris.length>30){finishPicker(null);hideCover();Toast.makeText(this,"เลือกได้สูงสุด 30 ไฟล์ต่อชุด",Toast.LENGTH_LONG).show();return;}
+            // Commit grants and original URI references BEFORE calling the renderer or preparing a video.
+            UploadDraft.Entry d=UploadDraft.save(this,origin,prefs.getString("picker-album",pickerAlbum),uris);
+            activeDraftId=d==null?null:d.id;
+            if(d==null)Toast.makeText(this,"ผู้ให้บริการไฟล์นี้ไม่อนุญาตให้กู้คืนหลังแอปปิด · กรุณาเก็บต้นฉบับ",Toast.LENGTH_LONG).show();
+        }
+        if(expired&&picker!=null){finishPicker(null);reopen=true;disposeWeb();return;}
+        if(web==null||picker==null){if(reopen&&foreground){reopen=false;openVault();}return;}
+        hideCover();
+        if(uris==null){finishPicker(null);return;}
+        if(request==PICK){releaseSelection();activeDraftId=null;finishPicker(uris);return;}
+        prepareSelection(uris);
+    }
+    private void prepareSelection(Uri[] uris){
+        if(picker==null||web==null)return;
         final Uri[] selected=uris;final int g=generation;final ValueCallback<Uri[]> callback=picker;
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setGravity(Gravity.CENTER);panel.setPadding(dp(24),dp(24),dp(24),dp(24));panel.setBackgroundColor(BG);
         ProgressBar progress=new ProgressBar(this);panel.addView(progress);TextView status=text("กำลังตรวจรูปแบบวิดีโอ…",16);status.setGravity(Gravity.CENTER);panel.addView(status);
