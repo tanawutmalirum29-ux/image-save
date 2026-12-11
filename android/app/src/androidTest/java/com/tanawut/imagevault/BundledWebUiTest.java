@@ -26,6 +26,30 @@ public final class BundledWebUiTest {
     private static final String ORIGIN="https://vault-bundle.test";
     private ActivityScenario<MainActivity> scenario;
 
+    @Test public void savedDraftIsOriginScopedAndRejectsStaleBatchOrMissingGrant() throws Exception {
+        Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SharedPreferences drafts=c.getSharedPreferences("vault-upload-draft",Context.MODE_PRIVATE);
+        String previous=drafts.getString("draft",null);
+        android.net.Uri source=android.net.Uri.parse("content://unavailable.example/document/fixture");
+        try{
+            JSONObject seed=new JSONObject().put("id","fixture-draft").put("origin","https://vault.test").put("album","album-a")
+                .put("uris",new org.json.JSONArray().put(source.toString())).put("owned",new org.json.JSONArray());
+            assertTrue(drafts.edit().putString("draft",seed.toString()).commit());
+            UploadDraft.Entry a=UploadDraft.get(c,"https://vault.test");
+            assertNotNull(a);assertEquals("album-a",a.album);assertArrayEquals(new android.net.Uri[]{source},a.uris);
+            assertNull(UploadDraft.get(c,"https://other.test"));
+            assertFalse(UploadDraft.readable(c,a));
+            assertFalse(UploadDraft.clear(c,"https://vault.test","wrong-batch"));
+            assertFalse(UploadDraft.setAlbum(c,"https://other.test","fixture-draft","wrong"));
+            assertTrue(UploadDraft.setAlbum(c,"https://vault.test","fixture-draft","album-b"));
+            assertEquals("album-b",UploadDraft.get(c,"https://vault.test").album);
+            assertNull(UploadDraft.save(c,"https://vault.test","",new android.net.Uri[]{android.net.Uri.parse("file:///not-allowed")}));
+            assertEquals("fixture-draft",UploadDraft.get(c,"https://vault.test").id);
+            assertTrue(UploadDraft.clear(c,"https://vault.test","fixture-draft"));
+            assertNull(UploadDraft.get(c,"https://vault.test"));
+        }finally{SharedPreferences.Editor edit=drafts.edit();if(previous==null)edit.remove("draft");else edit.putString("draft",previous);edit.commit();}
+    }
+
     @Test public void transportStreamRemuxPreservesAudioVideoAndOriginal() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
         java.io.File dir=new java.io.File(context.getCacheDir(),"vault-video-imports");assertTrue(dir.isDirectory()||dir.mkdirs());

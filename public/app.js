@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'25';
+  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'26';
   const UI_REVISION=document.querySelector('meta[name="vault-ui-revision"]')?.content||'dev';
   const nativeCode=Number(/^\/__vault_app__\/(\d+)\/index\.html$/.exec(location.pathname)?.[1]||0),bundledShell=nativeCode>0;
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
@@ -99,6 +99,8 @@
   const LEGACY_MAX=50*1024*1024, ALPHA7_NATIVE_MAX=9_989_000_000; // old APK only
   const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true||navigator.userAgent.includes('ImageVaultAndroid/');
   const localView=()=>state.offlineOnly||state.album===localAlbum;
+  const previewsPaused=()=>document.hidden||$('uploadPanel').open;
+  const photoConcurrency=()=>navigator.deviceMemory&&navigator.deviceMemory<=4?1:3;
   function revokeThumbs(){cloudObserver?.disconnect();videoObserver?.disconnect();previewEpoch++;previewQueue=[];previewStop?.();observer?.disconnect();for(const url of state.urls.values())URL.revokeObjectURL(url);state.urls.clear();}
   function revokeView(){if(state.viewURL)URL.revokeObjectURL(state.viewURL);state.viewURL='';}
   async function readLocal(){const epoch=state.epoch;const [items,savedCovers,settings]=local.ready()?await Promise.all([local.list(),local.listCovers(),local.settings()]):[[],[],local.DEFAULTS];if(epoch!==state.epoch)return;state.localItems=items;coverItems=savedCovers;prefs={...settings};localIds=new Map(items.map(x=>[x.id,x]));coverIds=new Map(savedCovers.map(x=>[x.id,x]));offlineSummary();}
@@ -486,7 +488,7 @@
   let cloudQueue=[],cloudActive=0;
   const pendingPhotos=new WeakSet(),pendingVideos=new WeakSet();
   function pumpPhotos(){
-    while(cloudActive<3&&cloudQueue.length){
+    while(!previewsPaused()&&cloudActive<photoConcurrency()&&cloudQueue.length){
       const img=cloudQueue.shift();
       if(!img.isConnected||!state.signedIn||img.hasAttribute('src')){pendingPhotos.delete(img);continue;}
       cloudActive++;const epoch=state.epoch;
@@ -511,10 +513,10 @@
     tiles.forEach(el=>videoObserver.observe(el));
   }
   async function pumpCovers(){
-    if(previewBusy)return;previewBusy=true;
-    try{while(previewQueue.length){
+    if(previewBusy||previewsPaused())return;previewBusy=true;
+    try{while(previewQueue.length&&!previewsPaused()){
       const el=previewQueue.shift(),epoch=previewEpoch,session=state.epoch;
-      const valid=()=>epoch===previewEpoch&&session===state.epoch&&state.signedIn&&el.isConnected&&!el.querySelector('.video-cover');
+      const valid=()=>epoch===previewEpoch&&session===state.epoch&&state.signedIn&&!previewsPaused()&&el.isConnected&&!el.querySelector('.video-cover');
       try{
       if(!valid())continue;
       let cached=covers.get(el.dataset.coverKey);
@@ -563,7 +565,7 @@
     }catch(e){if(gen===state.generation)message('status',e.message);}
     finally{if(gen===state.generation){state.loading=false;renderCollection();void reconcileAndAuto();}}
   }
-  async function enter(offline=false){state.signedIn=true;state.offlineOnly=offline;state.onlineSession=!offline;if(offline)state.album=localAlbum;hidden('loginView',true);hidden('appView',false);renderCompatibility();if(!offline)void checkCapabilities(true);try{await readLocal();if(window.VaultDownload&&local.ready())await syncNativePolicy().catch(()=>{});else if(!offline)void syncNativePolicy().catch(()=>{});if(!offline)await loadAlbums();else drawAlbums();await load(true);if(!offline)await loadStorage();if(window.VaultDownload&&local.ready())void nativePump();}catch(e){if(state.signedIn)message('status',e.message);}}
+  async function enter(offline=false){state.signedIn=true;state.offlineOnly=offline;state.onlineSession=!offline;if(offline)state.album=localAlbum;hidden('loginView',true);hidden('appView',false);renderCompatibility();if(!offline)void checkCapabilities(true);try{await readLocal();if(window.VaultDownload&&local.ready())await syncNativePolicy().catch(()=>{});else if(!offline)void syncNativePolicy().catch(()=>{});if(!offline)await loadAlbums();else drawAlbums();await load(true);if(!offline)await loadStorage();if(window.VaultDownload&&local.ready())void nativePump();if(!offline)void announceDraft();}catch(e){if(state.signedIn)message('status',e.message);}}
   $('loginForm').onsubmit=async e=>{
     e.preventDefault();$('loginButton').disabled=true;message('loginError');const password=$('password').value,g=state.epoch;
     try{
@@ -611,8 +613,42 @@
     $('fileSummary').title=count?state.files.map(f=>f.name).join('\n'):'';
     $('uploadButton').disabled=!count||state.uploading;$('backgroundUpload').disabled=!count||state.uploading||!window.VaultUpload;
   }
-  function openUpload(){if(state.offlineOnly||!navigator.onLine)return;if(!state.uploading){$('files').value='';setFiles([]);selectOptions($('uploadAlbum'),true,state.album);resetUploadLive();message('uploadStatus');$('uploadHelp').open=false;}openDialog('uploadPanel');}
-  $('toggleUpload').onclick=openUpload;$('emptyUpload').onclick=openUpload;$('files').onchange=()=>{resetUploadLive();message('uploadStatus');setFiles($('files').files);};
+  let draftTail=Promise.resolve();
+  function draftRequest(op,extra={}){
+    if(!window.VaultDraft)return Promise.resolve(null);
+    const epoch=state.epoch;
+    const task=draftTail.then(()=>state.signedIn&&epoch===state.epoch?nativeRequest(window.VaultDraft,{op,...extra},5000):null);
+    draftTail=task.catch(()=>{});return task;
+  }
+  async function announceDraft(){
+    const epoch=state.epoch;try{const d=await draftRequest('status');if(epoch===state.epoch&&state.signedIn&&d?.count&&!d.busy)toast('พบรายการอัปโหลด '+d.count+' ไฟล์ · เปิดอัปโหลดเพื่อกู้คืน');}catch{}
+  }
+  window.vaultRestoreUploadAlbum=album=>{
+    if(!state.signedIn||!$('uploadPanel').open)return;
+    const el=$('uploadAlbum');
+    if([...el.options].some(o=>o.value===album)){el.value=album;syncChoice(el);}
+    else{el.value='';syncChoice(el);toast('ไม่พบอัลบั้มเดิม · กรุณาเลือกอัลบั้มปลายทาง');}
+  };
+  async function refreshDraft(applyAlbum=false){
+    const epoch=state.epoch,initial=$('uploadAlbum').value;
+    try{
+      const d=await draftRequest('status');
+      if(epoch!==state.epoch||!state.signedIn||!$('uploadPanel').open)return;
+      hidden('uploadRecovery',!d?.count);if(!d?.count)return;
+      $('uploadRecoveryText').textContent=d.busy?'กำลังอัปโหลดชุดเดิม · รอคิวเสร็จ':d.active&&state.files.length?'บันทึกรายการไว้แล้ว '+d.count+' ไฟล์':'พบรายการ '+d.count+' ไฟล์ · แตะเลือกไฟล์ แล้วกดกู้คืน';
+      $('discardDraft').disabled=!!d.busy||state.uploading;
+      if(applyAlbum&&!d.busy&&!state.files.length&&$('uploadAlbum').value===initial)window.vaultRestoreUploadAlbum(d.album||'');
+    }catch(e){if(epoch===state.epoch&&$('uploadPanel').open){hidden('uploadRecovery',false);$('uploadRecoveryText').textContent='ตรวจรายการกู้คืนไม่สำเร็จ · '+e.message;$('discardDraft').disabled=true;}}
+  }
+  $('discardDraft').onclick=async()=>{
+    if(state.uploading||!window.VaultDraft)return;
+    if(!await askConfirm('ล้างรายการที่บันทึกไว้? ไม่ลบไฟล์ต้นฉบับหรือไฟล์บนคลาวด์','ล้างรายการ',true))return;
+    try{await draftRequest('discard');$('files').value='';setFiles([]);await refreshDraft();}catch(e){message('uploadStatus',e.message);}
+  };
+  $('uploadAlbum').addEventListener('change',()=>{if(state.files.length)void draftRequest('album',{album:$('uploadAlbum').value}).catch(e=>message('uploadStatus',e.message));});
+  function openUpload(){if(state.offlineOnly||!navigator.onLine)return;if(!state.uploading){$('files').value='';setFiles([]);selectOptions($('uploadAlbum'),true,state.album);resetUploadLive();message('uploadStatus');$('uploadHelp').open=false;hidden('uploadRecovery',true);}openDialog('uploadPanel');previewStop?.();void refreshDraft(true);}
+  $('uploadPanel').addEventListener('close',()=>{if(state.signedIn&&!document.hidden){mountVideoCovers();void pumpCovers();pumpPhotos();}});
+  $('toggleUpload').onclick=openUpload;$('emptyUpload').onclick=openUpload;$('files').onchange=()=>{resetUploadLive();message('uploadStatus');setFiles($('files').files);void refreshDraft();};
   function paintUpload({file,index,count,confirmed,loaded=0,total,speed=0,phase='กำลังอัปโหลด',complete=false}){
     const bytes=Math.min(total,confirmed+Math.max(0,loaded)),pct=complete?100:Math.min(99,Math.floor(total?bytes*100/total:0));
     $('uploadProgress').max=100;$('uploadProgress').value=pct;$('uploadPercent').textContent=pct+'%';
@@ -773,7 +809,8 @@
         await nativeRequest(window.VaultUpload,{tickets:data.tickets.map((t,i)=>({...t,name:files[i].name}))});netCache=null;autoQueue=true;
       }
       if(epoch===state.epoch){
-        $('files').value='';setFiles([]);
+        if(skipped===files.length)await draftRequest('complete').catch(e=>toast(e.message));
+        $('files').value='';setFiles([]);void refreshDraft();
         const summary='ส่งเข้าคิว '+(files.length-skipped)+' · ข้ามไฟล์ซ้ำ '+skipped+' · กู้คืนออฟไลน์ '+restored+' · เก็บสำเนารออัปโหลด '+kept+(missed?' · เก็บไม่สำเร็จ '+missed:'');
         if(warnings.length)message('uploadStatus',summary+'\n'+warnings.join('\n')+'\nกรุณาเก็บต้นฉบับไว้');
         else{closeDialog('uploadPanel');toast(summary+(kept?' · อย่าลบต้นฉบับจนกว่าคิวสำเร็จ':''));}
@@ -785,7 +822,7 @@
   const drop=$('dropzone');
   drop.ondragover=e=>{e.preventDefault();if(!state.uploading)drop.classList.add('drag');};
   drop.ondragleave=()=>drop.classList.remove('drag');
-  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');if(!state.uploading){resetUploadLive();message('uploadStatus');setFiles(e.dataTransfer.files);$('backgroundUpload').disabled=true;}};
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');if(!state.uploading){resetUploadLive();message('uploadStatus');setFiles(e.dataTransfer.files);void draftRequest('detach').catch(()=>{});$('backgroundUpload').disabled=true;}};
   async function uploadLargeWeb(file,mime,album,epoch,name=file.name,onProgress=()=>{}){
     const {tickets:[{ticket,chunkSize}]}=await api('/api/upload-tickets',{method:'POST',body:JSON.stringify({protocol:2,album,files:[{name,mime,size:file.size}]})});
     if(chunkSize!==16*1024*1024)throw Error('เซิร์ฟเวอร์ยังไม่รองรับอัปโหลดขนาดใหญ่');
@@ -834,7 +871,7 @@
           confirmed+=file.size;
         }catch(e){failed.push(file.name+': '+e.message);retry.push(file);paint(0,0,'ไฟล์นี้ไม่สำเร็จ');}
       }
-      if(epoch===state.epoch&&state.signedIn){paintUpload({index:files.length,count:files.length,total,confirmed,complete:confirmed===total,phase:retry.length?'มีไฟล์ไม่สำเร็จ':failed.length?'บันทึกแล้ว · มีคำเตือน':'บันทึกแล้ว'});$('files').value='';setFiles(retry);message('uploadStatus','สำเร็จ '+ok+' · ซ้ำ '+skipped+(failed.length?'\n'+failed.join('\n'):''));
+      if(epoch===state.epoch&&state.signedIn){if(!retry.length&&confirmed===total)await draftRequest('complete').catch(e=>toast(e.message));paintUpload({index:files.length,count:files.length,total,confirmed,complete:confirmed===total,phase:retry.length?'มีไฟล์ไม่สำเร็จ':failed.length?'บันทึกแล้ว · มีคำเตือน':'บันทึกแล้ว'});$('files').value='';setFiles(retry);void refreshDraft();message('uploadStatus','สำเร็จ '+ok+' · ซ้ำ '+skipped+(failed.length?'\n'+failed.join('\n'):''));
         if(ok||restored)invalidateGallery();await readLocal().catch(()=>{});await load(true);await loadStorage();const summary='อัปโหลดสำเร็จ '+ok+' · พร้อมออฟไลน์ '+kept+' · ข้ามไฟล์ซ้ำ '+skipped+' · กู้คืนออฟไลน์ '+restored;if(localWarnings.length){message('uploadStatus',summary+' · ไม่ได้เก็บสำเนา:\n'+localWarnings.join('\n')+'\nกรุณาเก็บต้นฉบับไว้'+(failed.length?'\n'+failed.join('\n'):''));}else if(!failed.length){closeDialog('uploadPanel');toast(summary);}}
     }finally{state.uploading=false;lockDialog('uploadPanel',false);for(const id of ['files','uploadAlbum','cancelUpload','uploadQueue','logout'])$(id).disabled=false;$('uploadButton').disabled=!state.files.length;$('backgroundUpload').disabled=!state.files.length||!window.VaultUpload;}
   };
@@ -1603,11 +1640,14 @@
   $('files').addEventListener('click',()=>{pickerUntil=Date.now()+120000;});
   for(const type of ['change','cancel'])$('files').addEventListener(type,()=>{pickerUntil=Date.now()+1500;});
   document.addEventListener('visibilitychange',()=>{
+    // Native 1.0.3+ owns the picker grace and security lifecycle; avoid a second two-minute timer.
+    if(nativeAndroid()&&nativeCode>=20)return;
     if(!standalone())return;
     if(document.hidden){hiddenAt=Date.now();if((state.signedIn||$('loginButton').disabled)&&Date.now()>pickerUntil)lockApp();}
     else if((state.signedIn||$('loginButton').disabled)&&hiddenAt&&Date.now()>pickerUntil)lockApp();
     if(!document.hidden)hiddenAt=0;
   });
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)previewStop?.();else if(state.signedIn&&!previewsPaused()){mountVideoCovers();void pumpCovers();pumpPhotos();}});
   window.addEventListener('vault-native-lock',()=>{lockApp();});
   window.addEventListener('pagehide',()=>{if(state.signedIn)lockApp();});
   window.addEventListener('offline',async()=>{autoController?.abort();if(!state.signedIn)return;state.offlineOnly=true;state.album=localAlbum;document.querySelectorAll('dialog[open]').forEach(d=>d.close());await readLocal().catch(()=>{});drawAlbums();await load(true);});

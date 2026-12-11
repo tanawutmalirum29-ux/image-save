@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#172b43">
-<meta name="vault-ui-version" content="25">
+<meta name="vault-ui-version" content="26">
 <meta name="vault-apk-version" content="">
 <meta name="vault-ui-revision" content="dev">
 <title>Image Vault · คลังภาพส่วนตัว</title>
@@ -188,6 +188,7 @@
 <div class="dialog-head upload-head"><h2 id="uploadTitle">อัปโหลด</h2><div class="upload-head-actions"><button type="button" id="uploadQueue" class="hidden">คิวอัปโหลด</button><button class="icon-button" id="cancelUpload" type="button" aria-label="ปิด"><svg><use href="#i-close"/></svg></button></div></div>
 <label class="dropzone" for="files" id="dropzone"><span class="upload-mark"><svg aria-hidden="true"><use href="#i-upload"/></svg></span><strong>เลือกภาพและวิดีโอ</strong><span id="fileSummary" class="file-summary" role="status">ยังไม่ได้เลือกไฟล์</span><input id="files" type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,video/mp2t,.mp4,.webm,.mov,.ts,.mts,.m2ts" multiple></label>
 <div class="upload-album"><label for="uploadAlbum">อัลบั้ม</label><select id="uploadAlbum"></select></div>
+<section id="uploadRecovery" class="upload-status hidden" aria-live="polite"><p id="uploadRecoveryText"></p><button id="discardDraft" type="button">ล้างรายการที่บันทึกไว้</button></section>
 <section id="uploadLive" class="upload-live hidden" aria-label="ความคืบหน้าอัปโหลด"><div class="upload-live-head"><span id="uploadPhase" class="muted" role="status"></span><strong id="uploadPercent" class="upload-percent">0%</strong></div><progress id="uploadProgress" max="100" value="0" aria-label="ความคืบหน้ารวม"></progress><div class="upload-current-row"><span id="uploadCurrent"></span><span id="uploadFilePercent"></span></div><div id="uploadMetrics" class="muted"></div></section>
 <div id="uploadStatus" class="upload-status hidden" role="status" aria-live="polite"></div>
 <footer class="dialog-actions upload-actions"><button type="button" id="backgroundUpload" class="hidden" disabled>เบื้องหลัง</button><button id="uploadButton" type="submit" class="primary" disabled>อัปโหลด</button></footer>
