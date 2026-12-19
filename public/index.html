@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#172b43">
-<meta name="vault-ui-version" content="26">
+<meta name="vault-ui-version" content="27">
 <meta name="vault-apk-version" content="">
 <meta name="vault-ui-revision" content="dev">
 <title>Image Vault · คลังภาพส่วนตัว</title>
@@ -14,10 +14,11 @@
 <script src="/offline.js" defer></script>
 <script src="/gallery-cache.js" defer></script>
 <script src="/transfer.js" defer></script>
-<script src="/app.js" defer></script>
+<script src="/app.js"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.6 14.1A9 9 0 0 1 9.9 3.4a7.2 7.2 0 0 0 10.7 10.7Z"/><path d="M17 3v5m-2.5-2.5h5"/></symbol>
 <symbol id="i-vault" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="10" r="2"/><path d="m3 17 5-5 4 4 4-5 5 5"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
@@ -39,6 +40,11 @@
 <symbol id="i-sort" viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h6"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 6v5h-5m4.6-1a8 8 0 1 0-.8 6"/></symbol>
 </svg>
+<div id="extraDimPanel" class="hidden" role="group" aria-label="โหมดมืดพิเศษ">
+  <label for="extraDimLevel">ความสว่างในเว็บ <output for="extraDimLevel"></output></label>
+  <input type="range" id="extraDimLevel" min="5" max="60" step="5">
+  <div><button type="button" id="extraDimOff">ปิดโหมดมืด</button><button type="button" id="extraDimDone">เสร็จ</button></div>
+</div>
 <section id="loginView" class="login" aria-labelledby="loginTitle">
   <div class="login-card">
     <div class="login-brand">
@@ -47,7 +53,7 @@
       <small id="loginVersion"></small>
     </div>
     <form id="loginForm" class="login-form">
-      <div class="login-heading"><span class="lock-mark"><svg aria-hidden="true"><use href="#i-lock"/></svg></span><h2 id="loginTitle">ปลดล็อกคลัง</h2></div>
+      <div class="login-heading"><span class="lock-mark"><svg aria-hidden="true"><use href="#i-lock"/></svg></span><h2 id="loginTitle">ปลดล็อกคลัง</h2><button type="button" class="extra-dim-toggle icon-button" aria-label="โหมดมืดพิเศษ" title="โหมดมืดพิเศษ" aria-expanded="false" aria-controls="extraDimPanel"><svg aria-hidden="true"><use href="#i-moon"/></svg></button></div>
       <label for="password">รหัสผ่าน</label>
       <input id="password" type="password" required autocomplete="current-password" placeholder="กรอกรหัสผ่าน">
       <div id="loginError" class="error hidden" role="alert"></div>
@@ -61,6 +67,7 @@
   <header class="top"><div class="top-inner">
     <div class="brand"><span class="brandmark"><svg aria-hidden="true"><use href="#i-vault"/></svg></span><span>Image Vault</span><small id="headerUiVersion">UI</small></div>
     <div class="top-actions">
+      <button type="button" class="extra-dim-toggle icon-button" aria-label="โหมดมืดพิเศษ" title="โหมดมืดพิเศษ" aria-expanded="false" aria-controls="extraDimPanel"><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
       <button id="offlineSettings" type="button" class="settings-trigger" aria-haspopup="dialog" aria-controls="offlineSettingsDialog"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>ตั้งค่า</span></button>
       <button id="toggleUpload" type="button" class="primary"><svg aria-hidden="true"><use href="#i-upload"/></svg><span>อัปโหลด</span></button>
       <details id="appMenu" class="menu"><summary class="icon-button" aria-label="เมนูคลังภาพ"><svg aria-hidden="true"><use href="#i-more"/></svg></summary>
@@ -206,7 +213,7 @@
 <label for="memberAlbum">เลือกอัลบั้ม</label><select id="memberAlbum" required></select><div id="memberError" class="error hidden" role="alert"></div>
 <footer class="dialog-actions"><button type="submit" id="memberSave" class="primary">เพิ่มภาพ</button></footer></form></dialog>
 <dialog id="viewer" class="viewer" aria-labelledby="viewerName"><div class="viewer-shell">
-<header class="viewer-top"><div class="viewer-heading"><h2 id="viewerName"></h2><span id="viewerMeta" class="muted"></span></div><button class="icon-button" id="closeViewer" aria-label="ปิดภาพ"><svg><use href="#i-close"/></svg></button></header>
+<header class="viewer-top"><div class="viewer-heading"><h2 id="viewerName"></h2><span id="viewerMeta" class="muted"></span></div><button type="button" class="extra-dim-toggle icon-button" aria-label="โหมดมืดพิเศษ" title="โหมดมืดพิเศษ" aria-expanded="false" aria-controls="extraDimPanel"><svg aria-hidden="true"><use href="#i-moon"/></svg></button><button class="icon-button" id="closeViewer" aria-label="ปิดภาพ"><svg><use href="#i-close"/></svg></button></header>
 <div class="image-stage" id="videoStage"><button id="prevImage" class="icon-button nav-prev" aria-label="ภาพก่อนหน้า"><svg><use href="#i-prev"/></svg></button><img id="viewerImage" alt=""><video id="viewerVideo" class="hidden" playsinline preload="metadata" aria-label="วิดีโอ"></video><div id="videoControls" class="video-controls hidden" role="group" aria-label="ควบคุมวิดีโอ"><input id="videoSeek" aria-label="เลื่อนเวลา" type="range" min="0" max="1000" step="1" value="0" disabled><div class="video-control-row"><button id="videoPlay" type="button" aria-label="เล่น">▶</button><span id="videoTime" class="video-time">0:00 / 0:00</span><button id="videoMute" type="button" aria-label="ปิดเสียง">เสียง</button><button id="videoFullscreen" type="button" aria-label="เต็มจอ" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg><span id="videoFullscreenText">เต็มจอ</span></button></div><div id="videoError" class="video-error hidden" role="status"></div></div><button id="nextImage" class="icon-button nav-next" aria-label="ภาพถัดไป"><svg><use href="#i-next"/></svg></button></div>
 <footer class="viewer-footer"><div id="viewerDetails" class="viewer-details"></div><div class="viewer-actions"><a id="viewerDownload" class="button" download><svg><use href="#i-download"/></svg><span id="viewerDownloadLabel">ดาวน์โหลด</span></a><button id="saveLocal" type="button" class="offline-file-button"><svg aria-hidden="true"><use href="#i-download"/></svg><span id="saveLocalLabel">โหลดออฟไลน์</span></button><button id="viewerAdd"><svg><use href="#i-folder"/></svg>อัลบั้ม</button><details class="menu" id="viewerMenu"><summary class="icon-button" aria-label="ตัวเลือกภาพ"><svg><use href="#i-more"/></svg></summary><div class="menu-pop up"><button id="viewerCover" type="button" class="hidden">ตั้งค่าปกภาพ</button><button id="viewerRename">เปลี่ยนชื่อไฟล์</button><button id="removeLocal" class="hidden">ลบสำเนาในเครื่อง</button><button id="viewerRemove" class="hidden">นำออกจากอัลบั้ม</button><button id="viewerDelete" class="danger">ลบภาพถาวร</button></div></details></div></footer>
 </div></dialog>

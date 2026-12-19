@@ -1,7 +1,80 @@
 (() => {
   'use strict';
+  const dimKey='vault.extraDim',root=document.documentElement;
+  const theme=document.querySelector('meta[name="theme-color"]'),normal=theme.content;
+  let enabled=false,level=25,refresh;
+  function apply(){
+    root.toggleAttribute('data-extra-dim',enabled);
+    root.style.setProperty('--screen-light',String(level/100));
+    theme.content=enabled?'#000000':normal;
+    refresh?.();
+  }
+  function restore(){
+    let pref;
+    try{pref=JSON.parse(localStorage.getItem(dimKey));}catch{}
+    enabled=pref?.enabled===true;
+    level=Number.isInteger(pref?.level)&&pref.level>=5&&pref.level<=60?pref.level:25;
+    apply();
+  }
+  function save(active,brightness=level){
+    enabled=active;level=brightness;apply();
+    try{localStorage.setItem(dimKey,JSON.stringify({enabled,level}));}catch{}
+  }
+  // The same shell ships in the browser, PWA and APK. Restore the display
+  // before painting the login form, without opening the vault or its database.
+  restore();
+  window.addEventListener('storage',e=>{if(e.key===dimKey||e.key===null)restore();});
+  document.addEventListener('DOMContentLoaded',()=>{
+    const toggles=document.querySelectorAll('.extra-dim-toggle'),panel=document.getElementById('extraDimPanel');
+    const slider=panel.querySelector('input'),value=panel.querySelector('output');
+    let anchor;
+    function close(focus=false){
+      panel.classList.add('hidden');
+      anchor?.setAttribute('aria-expanded','false');
+      if(focus)anchor?.focus({preventScroll:true});
+      anchor=null;
+    }
+    refresh=()=>{
+      for(const toggle of toggles)toggle.setAttribute('aria-pressed',String(enabled));
+      slider.value=String(level);value.value=level+'%';
+      slider.setAttribute('aria-valuetext',value.value);
+      if(!enabled)close(true);
+    };
+    function place(){
+      if(!anchor)return;
+      const r=anchor.getBoundingClientRect();
+      panel.style.left=Math.max(8,Math.min(r.right-panel.offsetWidth,innerWidth-panel.offsetWidth-8))+'px';
+      panel.style.top=Math.max(8,Math.min(r.bottom+6,innerHeight-panel.offsetHeight-8))+'px';
+    }
+    for(const toggle of toggles)toggle.onclick=()=>{
+      if(anchor===toggle)return close();
+      if(!enabled)save(true);
+      anchor=toggle;
+      anchor.setAttribute('aria-expanded','true');
+      // Stay inside the active modal so the controls remain interactive.
+      anchor.after(panel);
+      panel.classList.remove('hidden');
+      place();
+      slider.focus({preventScroll:true});
+    };
+    slider.oninput=()=>save(true,slider.valueAsNumber);
+    panel.querySelector('#extraDimOff').onclick=()=>save(false);
+    panel.querySelector('#extraDimDone').onclick=()=>close(true);
+    panel.addEventListener('keydown',e=>e.stopPropagation());
+    window.addEventListener('keydown',e=>{
+      if(anchor&&e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);}
+    },true);
+    document.addEventListener('pointerdown',e=>{if(anchor&&!anchor.contains(e.target)&&!panel.contains(e.target))close();},true);
+    document.addEventListener('close',e=>{if(anchor&&e.target.contains(anchor))close();},true);
+    window.addEventListener('resize',place);
+    refresh();
+  },{once:true});
+})();
+
+document.addEventListener('DOMContentLoaded',()=>{
+  'use strict';
   const $=id=>document.getElementById(id);
-  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'26';
+  const UI_VERSION=document.querySelector('meta[name="vault-ui-version"]')?.content||'27';
   const UI_REVISION=document.querySelector('meta[name="vault-ui-revision"]')?.content||'dev';
   const nativeCode=Number(/^\/__vault_app__\/(\d+)\/index\.html$/.exec(location.pathname)?.[1]||0),bundledShell=nativeCode>0;
   let serverCapabilities=null,capabilityJob=null,capabilityCheckedAt=0,settingsLoadId=0;
@@ -1674,4 +1747,4 @@
   // Never restore the UI from a server cookie: every new launch asks for the password.
   if(!navigator.onLine)$('offlineLoginNote').textContent='ออฟไลน์ · ใช้รหัสเดิมเพื่อปลดล็อกไฟล์ในเครื่อง';
 
-})();
+},{once:true});
