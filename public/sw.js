@@ -1,4 +1,4 @@
-const CACHE='vault-shell-v25-photo-cover';
+const CACHE='vault-shell-v27-extra-dim';
 const SHELL=['/','/app.js','/gallery-cache.js','/transfer.js','/offline.js','/style.css','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const c=await caches.open(CACHE);

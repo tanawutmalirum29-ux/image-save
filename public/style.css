@@ -620,3 +620,54 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .queue-status {font-size:.85rem}
 .queue-percent {font-size:1.12rem;color:var(--accent)}
 .queue-card .queue-actions {margin-top:3px}
+
+/* Extra dim is opt-in and independent of the OS color scheme. */
+:root[data-extra-dim], :root[data-extra-dim] .viewer {
+  color-scheme: dark; background: #000;
+  --page: #000; --surface: #080b0f; --quiet: #141a20; --masthead: #06080b;
+  --ink: #edf2f8; --text: #e1e8ed; --muted: #b2bfcc; --line: #414c59;
+  --accent: #a7bfdd; --accent-hover: #bed1e8; --tint: #152232; --tint-ink: #c7ddf7;
+  --danger: #ffaab0; --danger-bg: #351b21; --warning: #f4d398; --warning-bg: #2d281b;
+  --success: #a5ddc0; --success-bg: #182d24; --shadow: 0 14px 40px #0008;
+}
+:root[data-extra-dim] .primary:not(.danger) { color: #0d1926; }
+:root[data-extra-dim] .top { z-index: 30; }
+:root[data-extra-dim] :is(.login, .top, dialog[open])::after,
+:root[data-extra-dim] .image-stage:fullscreen::after {
+  /* Native dialogs and the fullscreen stage each paint above the page.
+     Keep the shade out of hit testing and the media/export pipelines. */
+  content: ""; position: fixed; inset: 0; z-index: 40; pointer-events: none;
+  background: rgb(0 0 0 / calc(1 - var(--screen-light)));
+}
+.extra-dim-toggle, .top-actions > .extra-dim-toggle {
+  position: relative; z-index: 41; padding: 0; color: inherit; background: transparent; border-color: transparent;
+}
+.login-heading .extra-dim-toggle { margin-left: auto; }
+.extra-dim-toggle[aria-pressed="true"], .top-actions > .extra-dim-toggle[aria-pressed="true"] {
+  color: #90a9c6; background: #0c131c; border-color: #30445a; border-radius: 50%;
+}
+.extra-dim-toggle[aria-pressed="true"] svg { fill: currentColor; }
+#extraDimPanel {
+  position: fixed; z-index: 42; width: min(244px, 100vw - 16px); max-height: calc(100dvh - 16px);
+  overflow: auto; margin: 0; padding: 14px; border-radius: 18px; background: #080b10;
+  border: 1px solid #303945; color: #b9c3d0; font-size: 14px; box-shadow: 0 10px 36px #000b;
+}
+#extraDimPanel label, #extraDimPanel > div { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+#extraDimPanel output { color: #99b6d7; font-variant-numeric: tabular-nums; }
+#extraDimPanel button { font-weight: 500; padding: 0 12px; background: #11171e; color: inherit; border-color: #35414e; }
+#extraDimPanel #extraDimDone { background: #142336; color: #a7c4e5; }
+#extraDimLevel { display: block; width: 100%; height: 44px; margin: 2px 0 6px; padding: 0; cursor: pointer; accent-color: #839dbc; }
+@media (max-width: 490px) {
+  .top-actions { gap: 1px; }
+  .top-actions .settings-trigger > svg, #toggleUpload > svg { display: none; }
+  .top-actions > button { padding-inline: 6px; }
+  .top-actions > .extra-dim-toggle { padding: 0; }
+  .brand { gap: 5px; font-size: 1rem; }
+  .brandmark { width: 26px; height: 26px; }
+}
+@media (max-width: 380px) {
+  .brandmark { display: none; }
+  .brand { font-size: .94rem; }
+  .login-heading { gap: 6px; }
+  .login-heading h2 { font-size: 1.35rem; }
+}

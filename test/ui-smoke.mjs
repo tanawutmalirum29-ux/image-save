@@ -207,6 +207,7 @@ try {
       assert.equal(await page.locator('#offlineSettings').evaluate(element => Boolean(element.closest('details'))), false, 'Settings must be directly accessible without opening a menu');
       await visibleAndHit(page.locator('#offlineSettings'), 'Settings button');
       assert.match(await page.locator('#offlineSettings').innerText(), /ตั้งค่า/);
+      await visibleAndHit(page.locator('.top .extra-dim-toggle'),'Extra dim button');
       const layout = await page.evaluate(() => ({
         documentWidth: document.documentElement.scrollWidth,
         viewportWidth: innerWidth,
@@ -234,6 +235,56 @@ try {
       return { width };
     } catch (error) { await page.screenshot({ path: join(artifacts, `failure-${width}.png`) }).catch(() => {}); throw error; }
     finally { await context.close(); }
+  });
+
+  await check('extra-dim-mobile-offline-viewer-and-login', async () => {
+    const {context,page,errors}=await fixture(360);
+    const moon=page.locator('.top .extra-dim-toggle'),slider=page.locator('#extraDimLevel');
+    const shade=selector=>page.locator(selector).evaluate(el=>getComputedStyle(el,'::after').backgroundColor);
+    try {
+      assert.equal(await moon.getAttribute('aria-pressed'),'false');
+      await page.emulateMedia({colorScheme:'light'});
+      await moon.click();
+      assert.equal(await slider.inputValue(),'25');
+      assert.equal(await shade('.top'),'rgba(0, 0, 0, 0.75)');
+      assert.equal(await page.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(0, 0, 0)');
+      await page.screenshot({path:join(artifacts,'extra-dim-mobile.png')});
+      await page.locator('#extraDimDone').click();
+      await page.locator('#grid .photo').first().click();
+      await page.locator('#viewer[open]').waitFor();
+      assert.equal(await shade('#viewer'),'rgba(0, 0, 0, 0.75)');
+      const name=await page.locator('#viewerName').innerText();
+      await page.locator('.viewer-top .extra-dim-toggle').click();
+      await slider.press('Home');
+      await slider.press('ArrowRight');
+      assert.equal(await slider.inputValue(),'10');
+      assert.equal(await page.locator('#viewerName').innerText(),name);
+      await slider.press('Escape');
+      assert.equal(await page.locator('#viewer').isVisible(),true);
+      assert.equal(await shade('#viewer'),'rgba(0, 0, 0, 0.9)');
+      await page.screenshot({path:join(artifacts,'extra-dim-viewer.png')});
+      await page.locator('#closeViewer').click();
+      // Losing the connection intentionally dismisses the cloud viewer.
+      await context.setOffline(true);
+      await moon.click();
+      await slider.press('Home');
+      await page.locator('#extraDimDone').click();
+      await page.locator('#offlineSettings').click();
+      assert.equal(await shade('#offlineSettingsDialog'),'rgba(0, 0, 0, 0.95)');
+      await context.setOffline(false);
+      await page.reload();
+      await page.locator('#loginView .extra-dim-toggle').click();
+      assert.equal(await slider.inputValue(),'5');
+      await page.locator('#extraDimOff').click();
+      assert.equal(await page.locator('[data-extra-dim]').count(),0);
+      assert.equal(await page.locator('meta[name=theme-color]').getAttribute('content'),'#172b43');
+      await page.emulateMedia({colorScheme:'dark'});
+      await page.locator('#loginView .extra-dim-toggle').click();
+      assert.equal(await slider.inputValue(),'5');
+      await page.locator('#extraDimOff').click();
+      assert.equal(await page.locator('body').evaluate(el=>getComputedStyle(el).colorScheme),'dark');
+      assert.deepEqual(errors,[]);
+    } finally {await context.close();}
   });
 
   await check('settings-save-reopen-and-reload', async () => {
@@ -554,10 +605,13 @@ try {
       await page.waitForFunction(()=>document.getElementById('viewerVideo').duration>0);
       await page.locator('#videoPlay').click();
       await page.waitForFunction(()=>!document.getElementById('viewerVideo').paused);
+      await page.locator('.viewer-top .extra-dim-toggle').click();
+      await page.locator('#extraDimDone').click();
       await page.locator('#videoFullscreen').click();
       await page.waitForFunction(()=>document.getElementById('viewer').classList.contains('media-fullscreen'));
       assert.equal(await page.locator('.viewer-top').isVisible(),false);
       assert.equal(await page.locator('.viewer-footer').isVisible(),false);
+      assert.equal(await page.evaluate(()=>getComputedStyle(document.fullscreenElement||document.querySelector('#viewer'),'::after').backgroundColor),'rgba(0, 0, 0, 0.75)');
       await page.screenshot({path:join(artifacts,'fullscreen-video.png')});
       await page.waitForFunction(()=>document.getElementById('videoStage').classList.contains('controls-hidden'),null,{timeout:5000});
       await page.evaluate(()=>window.vaultExitMediaFullscreen());
