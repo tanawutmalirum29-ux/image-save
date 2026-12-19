@@ -1,3 +1,4 @@
+import { dimensions, thumbnail } from './thumbnail.js';
 const IMAGE_TYPES = new Map([
   ['image/png', 'png'],
   ['image/jpeg', 'jpg'],
@@ -195,6 +196,8 @@ function itemFromObject(object) {
     model: m.model || '',
     provider: m.provider || '',
     aspect: m.aspect || '',
+    ...(Number(m.width)>0 && Number(m.height)>0 ? {width:Number(m.width),height:Number(m.height)} : {}),
+    ...(Number(m.duration)>0 ? {duration:Number(m.duration)} : {}),
   };
 }
 async function namedItem(bucket,userId,object){
@@ -341,6 +344,8 @@ async function storeImage(request, env, userId, id, browserMeta = null, supplied
       provider: safeText(meta.provider, 120),
       aspect: safeText(meta.aspect, 24),
     };
+    const [width,height] = dimensions(mime,new Uint8Array(bytes));
+    if (width && height) Object.assign(metadata,{width:String(width),height:String(height)});
     const key = objectKey(userId, id, mime, metadata.createdAt);
     if (!key) return json({ error: 'Unsupported image type' }, 415);
     const indexBody=JSON.stringify({key,mime,sizeBytes:bytes.byteLength});
@@ -453,11 +458,52 @@ async function handleInternal(request, env, url) {
     const usedBytes=await env.storageUsage();
     return json(storageInfo(env,usedBytes));
   }
-  const match = /^\/internal\/v1\/users\/([a-f0-9]{32})\/images(?:\/([0-9a-f-]{36}))?(?:\/file)?$/i.exec(url.pathname);
-  if (!match) return json({ error: 'Not found' }, 404);
-  const [, userId, id] = match;
-  if(String(env.VAULT_SERVICE_OWNER_ONLY||'').toLowerCase()==='true'&&userId!==await viewerOwner(env))return json({error:'Service owner not allowed'},403);
-  if (id && !ID_RE.test(id)) return json({error:'Invalid ID'},400);
+  const route = /^\/internal\/v1\/users\/([a-f0-9]{32})\/(images|albums)(\/.*)?$/.exec(url.pathname);
+  if (!route) return json({error:'Not found'},404);
+  const [, userId, resource, suffix = ''] = route;
+  if (String(env.VAULT_SERVICE_OWNER_ONLY || '').toLowerCase() === 'true' && userId !== await viewerOwner(env)) {
+    return json({error:'Service owner not allowed'},403);
+  }
+  if (resource === 'albums') {
+    // Share the viewer's implementation without exposing delete/rename via the service.
+    const allowed = (!suffix && ['GET','POST'].includes(request.method))
+      || (/^\/[0-9a-f-]{36}\/images$/.test(suffix) && request.method === 'GET')
+      || (/^\/[0-9a-f-]{36}\/images\/[0-9a-f-]{36}$/.test(suffix) && request.method === 'PUT');
+    if (!allowed) return json({error:'Method not allowed'},405);
+    url.pathname = '/api/albums'+suffix;
+    return handleAlbums(request,env,url,userId);
+  }
+  const match = /^(?:\/([0-9a-f-]{36})(?:\/(file|thumbnail|multipart|info))?)?$/i.exec(suffix);
+  if (!match || (match[1] && !ID_RE.test(match[1]))) return json({error:'Invalid ID'},400);
+  const [,id,action] = match;
+  if (action === 'thumbnail' && request.method === 'GET') {
+    return thumbnail(env,userId,id,await getObjectKey(env.IMAGE_BUCKET,userId,id),videoCoverKey);
+  }
+  if (action === 'info' && request.method === 'GET') {
+    const key = await getObjectKey(env.IMAGE_BUCKET,userId,id);
+    const object = key && await env.IMAGE_BUCKET.head(key);
+    if (!object) return json({error:'Not found'},404);
+    const {name,mime,sizeBytes,createdAt} = await namedItem(env.IMAGE_BUCKET,userId,object);
+    return json({id,name,mime,sizeBytes,createdAt,etag:object.httpEtag});
+  }
+  if (action === 'multipart' && request.method === 'POST') {
+    let meta;
+    try { meta = JSON.parse(new TextDecoder().decode(unb64url(request.headers.get('x-image-meta')))); }
+    catch { return json({error:'Invalid metadata'},400); }
+    const now = Math.floor(Date.now()/1000);
+    const {mime,size,createdAt,exp} = meta || {};
+    if (!VIDEO_TYPES.has(mime) || !Number.isSafeInteger(size) || size <= MAX_VIDEO_BYTES || size > 300*1024*1024 ||
+        !Number.isSafeInteger(createdAt) || createdAt < 1 || createdAt > 9999999999999 ||
+        !Number.isSafeInteger(exp) || exp <= now || exp > now + MULTIPART_TTL + 60) {
+      return json({error:'Invalid video metadata'},400);
+    }
+    if (!['status','part','finish'].includes(url.searchParams.get('action'))) return json({error:'Invalid action'},400);
+    const key = await getObjectKey(env.IMAGE_BUCKET,userId,id);
+    if (key && key !== objectKey(userId,id,mime,createdAt)) return json({error:'ID conflict'},409);
+    const p = {owner:userId,id,mime,size,createdAt,exp,name:safeText(meta.name,180) || id+'.'+VIDEO_TYPES.get(mime)};
+    return multipartUpload(request,env,url,p);
+  }
+  if (action && !(action === 'file' && request.method === 'GET')) return json({error:'Method not allowed'},405);
   const isList = !id;
   if (isList && request.method === 'GET') {
     const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 100, 500));
@@ -1156,7 +1202,19 @@ function isQuotaRoute(request,url) {
   if(url.pathname==='/api/login'||url.pathname==='/api/logout'||url.pathname==='/api/download-tickets')return false;
   return url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/');
 }
-export default {
+export async function studioRequest(request, env) {
+  const {pathname} = new URL(request.url);
+  const prefix = '/internal/v1/users/' + await viewerOwner(env) + '/';
+  if (!env.VAULT_SERVICE_TOKEN || !['GET','POST','PUT'].includes(request.method) ||
+      !(pathname.startsWith(prefix) || (pathname === '/internal/v1/storage' && request.method === 'GET'))) {
+    return json({error:'Forbidden'},403);
+  }
+  const headers = new Headers(request.headers);
+  headers.set('authorization', 'Bearer ' + env.VAULT_SERVICE_TOKEN);
+  return worker.fetch(new Request(request,{headers}),env);
+}
+
+const worker = {
   async scheduled(event,env,ctx){
     ctx.waitUntil(env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global')).fetch(new Request('https://vault-cleanup.internal/expire',{method:'POST'})));
   },
@@ -1197,3 +1255,5 @@ export default {
     }
   },
 };
+
+export default worker;

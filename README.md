@@ -2,12 +2,14 @@
 
 Private image archive for the AI-CODE-CHAT Studio. GitHub stores this application's source code; image bytes are stored in a private Cloudflare R2 bucket.
 
+[คู่มือเชื่อม AI-CODE-CHAT และลำดับการ Deploy](STUDIO_VAULT_TH.md)
+
 ## Architecture
 
 - `public/` is the private gallery UI served by this Worker.
 - `src/index.js` exposes a browser session-protected gallery API and a separate service-token-protected API used by the AI application.
 - `IMAGE_BUCKET` is a private R2 binding. Do not enable public bucket access.
-- The AI application keeps recent images in its existing fast local Studio storage, then moves older image outputs to R2. The Worker verifies the uploaded object before acknowledging it. The AI application removes its local copy only after it has persisted the archive state.
+- Studio copies selected outputs into R2 on request or when automatic saving is enabled. The Worker verifies the uploaded object before acknowledging it. Saving preserves the Studio copy.
 - Archived images can still be previewed, downloaded, and loaded back into Studio as references through the AI application's authenticated media endpoint.
 
 ## Deploy
@@ -82,7 +84,7 @@ The gallery uses a responsive photo-first grid. Tap a photo to open its full-fra
 
 ## Videos and free storage guard
 
-Browser uploads support MP4, WebM and MOV (50 MiB per file), with basic container signature checks. Playback depends on browser codec support; R2 stores originals without transcoding. Video tiles use a play icon instead of downloading videos as thumbnails. Authenticated byte-range requests support seeking. The existing AI service API remains image-only. The same R2 object namespace and album memberships are retained.
+Browser uploads support MP4, WebM and MOV (50 MiB per file), with basic container signature checks. Playback depends on browser codec support; R2 stores originals without transcoding. Video tiles use a play icon instead of downloading videos as thumbnails. Authenticated byte-range requests support seeking. The service API defaults to images. Studio requests media=all for images and videos. The same R2 object namespace and album memberships are retained.
 
 The global `VaultQuota` SQLite-backed Durable Object serializes all app write requests. It scans all R2 object sizes (all owners, indexes and album records) before the first write in each request and fails closed if quota cannot be checked. The maximum is 9,990,000,000 bytes, reserving 10,000,000 of the 10 GB standard storage free allowance. Replacements are conservatively charged in full within a request. Uploads reserve both media and index bytes. No automatic deletion occurs. `/api/storage` returns authenticated actual bucket usage; this is not a Cloudflare account billing meter. Direct R2/S3/dashboard writes, other buckets, historical monthly storage and operation counts are outside the guard. Use Standard storage only and avoid direct writes. R2 listing operations and Durable Object requests have separate free limits. Deploy with Wrangler to apply the new binding/migration; writes deliberately fail if the binding is absent. Run npm test before production deployment.
 

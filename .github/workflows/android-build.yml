@@ -71,6 +71,8 @@ jobs:
         run: |
           java -version
           gradle --version
+      - name: Install Worker dependencies
+        run: npm install --omit=dev --no-package-lock --no-audit --no-fund
       - name: Verify web regression tests
         run: node --test test/*.test.js
       - name: Verify mobile settings and gallery interactions

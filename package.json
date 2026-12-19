@@ -10,5 +10,8 @@
   },
   "devDependencies": {
     "wrangler": "^4.45.0"
+  },
+  "dependencies": {
+    "@cf-wasm/photon": "0.4.2"
   }
 }

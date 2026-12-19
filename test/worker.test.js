@@ -589,3 +589,50 @@ test('offline tickets and proof ranges accept media larger than the former 1 GiB
   const proof=await worker.fetch(req('/api/images/'+id+'/offline-proof?'+query,'GET',null,{cookie}),e);
   assert.equal(proof.status,200);const data=await proof.json();assert.equal(data.item.sizeBytes,size);assert.equal(data.offset,offset);assert.equal(data.length,bytes.length);
 });
+
+test('Studio binding is restricted to viewer owner, album APIs, covers and authenticated ranges', async () => {
+  const {studioRequest} = await import('../src/index.js');
+  const e = env();
+  const owner = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('shared'))).toString('hex').slice(0,32);
+  const user = '/internal/v1/users/'+owner;
+  const id = crypto.randomUUID(), url = user+'/images/'+id;
+  const video = Uint8Array.from([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]);
+  const call = (...args) => studioRequest(req(...args),e);
+  assert.equal((await worker.fetch(req(url+'/thumbnail'),e)).status,401);
+  assert.equal((await call('/api/images')).status,403);
+  assert.equal((await call(user.replace(owner,'a'.repeat(32))+'/albums')).status,403);
+  assert.equal((await call(url,'PUT',video,{'content-type':'video/mp4'})).status,201);
+  assert.equal((await call(url,'DELETE')).status,403);
+  const info=await (await call(url+'/info')).json();
+  assert.equal(info.id,id);
+  assert.equal(info.sizeBytes,video.length);
+  assert.equal(info.etag,'"fake-etag"');
+  assert.equal((await call(url+'/file','PUT',video,{'content-type':'video/mp4'})).status,405);
+  const album = await (await call(user+'/albums','POST',JSON.stringify({name:'ทดลอง'}))).json();
+  assert.equal((await (await call(user+'/albums')).json()).items[0].name,'ทดลอง');
+  const members = user+'/albums/'+album.id+'/images';
+  assert.equal((await call(members+'/'+id,'PUT')).status,200);
+  assert.equal((await (await call(members)).json()).items[0].id,id);
+  assert.equal((await call(url+'/thumbnail')).status,404);
+  const cover = Buffer.from('RIFF1234WEBPVP8 test');
+  await e.IMAGE_BUCKET.put('users/'+owner+'/covers/'+id+'.webp',cover);
+  assert.deepEqual(Buffer.from(await (await call(url+'/thumbnail')).arrayBuffer()),cover);
+  const part = await call(url+'/file','GET',null,{range:'bytes=3-7'});
+  assert.equal(part.status,206);
+  assert.equal(part.headers.get('content-range'),'bytes 3-7/16');
+  assert.deepEqual(new Uint8Array(await part.arrayBuffer()),video.slice(3,8));
+  assert.equal((await call(url+'/file','GET',null,{range:'bytes=80-'})).status,416);
+  assert.deepEqual(new Uint8Array(await (await call(url+'/file')).arrayBuffer()),video);
+});
+
+test('thumbnail without an Images binding produces bounded WebP without changing the original',async()=>{
+  const e=env(), id=crypto.randomUUID(), path='/internal/v1/users/'+'a'.repeat(32)+'/images/'+id;
+  const headers={authorization:'Bearer '+e.VAULT_SERVICE_TOKEN,'content-type':'image/png'};
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  assert.equal((await worker.fetch(req(path,'PUT',bytes,headers),e)).status,201);
+  const preview=await worker.fetch(req(path+'/thumbnail','GET',null,headers),e);
+  assert.equal(preview.status,200);
+  assert.equal(preview.headers.get('content-type'),'image/webp');
+  assert.equal(Buffer.from(await preview.arrayBuffer()).toString('ascii',8,12),'WEBP');
+  assert.deepEqual(Buffer.from(await (await worker.fetch(req(path,'GET',null,headers),e)).arrayBuffer()),bytes);
+});
