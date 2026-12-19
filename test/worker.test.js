@@ -636,3 +636,34 @@ test('thumbnail without an Images binding produces bounded WebP without changing
   assert.equal(Buffer.from(await preview.arrayBuffer()).toString('ascii',8,12),'WEBP');
   assert.deepEqual(Buffer.from(await (await worker.fetch(req(path,'GET',null,headers),e)).arrayBuffer()),bytes);
 });
+
+test('Studio R2 is binding-only, private, immutable, owner-scoped and charged to the shared quota',async()=>{
+  const {studioRequest}=await import('../src/index.js');
+  const e=env();
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+  const sha=Buffer.from(await crypto.subtle.digest('SHA-256',png)).toString('hex');
+  const path='/internal/v1/studio-media/'+'a'.repeat(32)+'/'+'b'.repeat(64)+'/'+sha;
+  const other=path.replace('a'.repeat(32),'c'.repeat(32));
+  const headers={'content-type':'image/png','x-studio-size':String(png.length)};
+  const put=(p,body=png,h=headers)=>studioRequest(req(p,'PUT',body,h),e);
+  const read=(p,method='GET')=>studioRequest(req(p,method),e);
+  assert.equal((await worker.fetch(req(path,'PUT',png,{...headers,authorization:'Bearer test-service-token'}),e)).status,403);
+  assert.equal((await worker.fetch(new Request('https://studio-media.internal'+path),e)).status,403);
+  assert.equal((await studioRequest(req(path),{...e,VAULT_SERVICE_TOKEN:''})).status,403);
+  assert.equal((await studioRequest(req(path,'PUT',png,headers),{...e,VAULT_QUOTA:null})).status,503);
+  assert.equal((await put(path+'-bad')).status,403);
+  assert.equal((await put(path,png,{...headers,'content-type':'image/jpeg'})).status,415);
+  assert.equal((await put(path.replace(sha,'0'.repeat(64)))).status,422);
+  e.VAULT_STORAGE_LIMIT_BYTES=String(png.length);
+  assert.equal((await put(path)).status,201);
+  assert.equal((await put(path)).status,200);
+  assert.equal((await put(other)).status,507);
+  assert.equal((await read(other)).status,404);
+  assert.equal((await read(path,'HEAD')).headers.get('x-studio-sha256'),sha);
+  assert.deepEqual(Buffer.from(await (await read(path)).arrayBuffer()),png);
+  assert.equal((await (await read('/internal/v1/storage')).json()).usedBytes,png.length);
+  assert.equal((await e.IMAGE_BUCKET.list({prefix:'users/'})).objects.length,0);
+  assert.equal((await worker.fetch(req(path,'DELETE',null,{authorization:'Bearer test-service-token'}),e)).status,403);
+  assert.equal((await read(path,'DELETE')).status,204);
+  assert.equal((await read(path)).status,404);
+});

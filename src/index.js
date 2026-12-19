@@ -1136,6 +1136,51 @@ export class VaultAuth {
     this.tail=result.catch(()=>{});return result;
   }
 }
+// Studio working copies are private to the service binding. No viewer,
+// album, API token, or gallery delete route addresses these keys.
+const studioPath = /^\/internal\/v1\/studio-media\/([a-f0-9]{32})\/([a-f0-9]{64})\/([a-f0-9]{64})$/;
+async function studioMedia(request, bucket, path) {
+  const match = studioPath.exec(path);
+  if (!match) return json({error:'Invalid Studio key'},400);
+  const [,owner,file,sha256] = match;
+  const key = 'studio-private/v1/'+owner+'/'+file+'/'+sha256;
+  if (request.method==='GET' || request.method==='HEAD') {
+    const object = request.method==='HEAD' ? await bucket.head(key) : await bucket.get(key);
+    if (!object) return json({error:'Missing Studio object'},404);
+    if (object.customMetadata?.sha256!==sha256 || !MEDIA_TYPES.has(object.customMetadata?.mime)) {
+      await object.body?.cancel();
+      return json({error:'Invalid Studio object'},502);
+    }
+    return new Response(request.method==='HEAD' ? null : object.body,{headers:{
+      'content-type':object.customMetadata.mime,'content-length':String(object.size),
+      'x-studio-sha256':sha256,'cache-control':'private, no-store','x-content-type-options':'nosniff'
+    }});
+  }
+  if (request.method==='DELETE') {
+    await bucket.delete(key);
+    return new Response(null,{status:204});
+  }
+  if (request.method!=='PUT') return json({error:'Method not allowed'},405);
+  const mime = request.headers.get('content-type');
+  const size = Number(request.headers.get('x-studio-size'));
+  if (!MEDIA_TYPES.has(mime)) return json({error:'Unsupported media'},415);
+  if (!Number.isSafeInteger(size) || size<1 || size>MAX_IMAGE_BYTES || Number(request.headers.get('content-length'))>MAX_IMAGE_BYTES)
+    return json({error:'Invalid size'},413);
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength!==size || !validImageSignature(mime,new Uint8Array(bytes))) return json({error:'Invalid media'},415);
+  const digest = await crypto.subtle.digest('SHA-256',bytes);
+  if (hex(digest)!==sha256) return json({error:'Checksum mismatch'},422);
+  // The global quota DO serializes this check and the write. A retry must
+  // never overwrite a previous object or charge its bytes a second time.
+  const valid = obj => obj?.size===size && obj.customMetadata?.sha256===sha256 && obj.customMetadata.mime===mime;
+  const previous = await bucket.head(key);
+  if (previous) return valid(previous) ? json({sha256,size}) : json({error:'Object conflict'},409);
+  await bucket.put(key,bytes,{sha256:digest,customMetadata:{mime,sha256},
+    httpMetadata:{contentType:mime,cacheControl:'private, no-store'}});
+  if (!valid(await bucket.head(key))) return json({error:'Stored object verification failed'},502);
+  return json({sha256,size},201);
+}
+
 export class VaultQuota {
   constructor(ctx,env){this.env=env;this.tail=Promise.resolve();}
   fetch(request){
@@ -1187,6 +1232,7 @@ export class VaultQuota {
     const env={...this.env,IMAGE_BUCKET:bucket,rawMultipartBucket:raw,checkQuota,storageUsage};
     const url=new URL(request.url);
     try {
+      if(url.hostname==='studio-media.internal')return await studioMedia(request,bucket,url.pathname);
       if(url.pathname.startsWith('/internal/'))return await handleInternal(request,env,url);
       if(url.pathname.startsWith('/api/'))return await handleViewer(request,env,url);
       return json({error:'Not found'},404);
@@ -1204,6 +1250,14 @@ function isQuotaRoute(request,url) {
 }
 export async function studioRequest(request, env) {
   const {pathname} = new URL(request.url);
+  if (env.VAULT_SERVICE_TOKEN && studioPath.test(pathname)) {
+    if (!env.IMAGE_BUCKET) return json({error:'R2 bucket binding is missing'},503);
+    if (['GET','HEAD'].includes(request.method)) return studioMedia(request,env.IMAGE_BUCKET,pathname);
+    if (!['PUT','DELETE'].includes(request.method)) return json({error:'Method not allowed'},405);
+    if (!env.VAULT_QUOTA) return json({error:'Storage quota binding is missing; writes disabled'},503);
+    const quota = env.VAULT_QUOTA.get(env.VAULT_QUOTA.idFromName('image-save-global'));
+    return quota.fetch(new Request('https://studio-media.internal'+pathname,request));
+  }
   const prefix = '/internal/v1/users/' + await viewerOwner(env) + '/';
   if (!env.VAULT_SERVICE_TOKEN || !['GET','POST','PUT'].includes(request.method) ||
       !(pathname.startsWith(prefix) || (pathname === '/internal/v1/storage' && request.method === 'GET'))) {
@@ -1221,7 +1275,7 @@ const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
-      if(url.hostname==='vault-cleanup.internal')return json({error:'Forbidden'},403);
+      if(url.hostname==='vault-cleanup.internal'||url.hostname==='studio-media.internal'||url.pathname.startsWith('/internal/v1/studio-media/'))return json({error:'Forbidden'},403);
       if((url.pathname.startsWith('/api/')||url.pathname.startsWith('/internal/'))&&url.protocol!=='https:')return json({error:'HTTPS required'},403);
       if(url.pathname.startsWith('/api/')&&(request.headers.get('sec-fetch-site')==='cross-site'||(request.headers.get('origin')&&request.headers.get('origin')!==url.origin)))return json({error:'Forbidden'},403);
       if(isQuotaRoute(request,url)){
