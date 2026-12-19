@@ -101,7 +101,7 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: inherit;
 .brandmark svg { width: 25px; height: 25px; }
 .brand small { padding-left: 10px; border-left: 1px solid #506479; color: #c4cfdb; font-size: .68rem; font-weight: 500; letter-spacing: .03em; }
 .top-actions > button, .top-actions > .menu > summary { white-space: nowrap; border: 1px solid transparent; }
-.top-actions > .settings-trigger, .top-actions > .menu > summary { color: var(--on-dark); background: transparent; }
+.top-actions > .settings-trigger, .top-actions > .menu > summary { min-width: 44px; color: var(--on-dark); background: transparent; }
 .top-actions > .primary { background: #c6dbfb; color: #172f50; }
 .menu { position: relative; flex: none; }
 .menu-pop {

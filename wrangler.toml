@@ -35,3 +35,6 @@ new_sqlite_classes = ["VaultAuth"]
 
 [triggers]
 crons = ["17 * * * *"]
+
+# Serve preview assets without production R2 data, auth state or credentials.
+[previews]
